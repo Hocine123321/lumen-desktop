@@ -8,6 +8,7 @@ files:
 linux:
   category: Utility
   executableName: lumen
+  syncDesktopName: true
   maintainer: Lumen Prototype <prototype@example.invalid>
   target:
     - AppImage

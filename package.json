@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "description": "Lumen — a Linux Electron prototype for real-time desktop control with a click-through overlay.",
+  "author": "Hocine123321",
+  "desktopName": "lumen.desktop",
   "license": "Apache-2.0",
   "main": "./out/main/index.js",
   "packageManager": "pnpm@11.25.0",

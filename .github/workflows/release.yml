@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'v*'
+    branches: [main]
+    paths:
+      - 'package.json'
+      - '.github/workflows/release.yml'
 
 permissions:
   contents: write
@@ -26,8 +30,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Verify tag matches package.json
-        run: node scripts/check-release-version.mjs
+      - name: Resolve and verify release tag
+        id: release_tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(node -p "require('./package.json').version")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          node scripts/check-release-version.mjs "$tag"
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
       - name: Typecheck and unit tests
@@ -41,11 +53,11 @@ jobs:
           cd release
           sha256sum Lumen-*.AppImage lumen_*.deb > SHA256SUMS.txt
           ls -lh
-      - name: Create draft release and upload assets
+      - name: Create draft release, upload assets, and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="${{ steps.release_tag.outputs.tag }}"
           assets=(
             release/Lumen-*.AppImage
             release/lumen_*.deb
@@ -56,8 +68,11 @@ jobs:
           fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag already exists; uploading assets with clobber."
-          else
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Lumen $tag" --generate-notes
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
               --title "Lumen $tag" --generate-notes
           fi
           gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber

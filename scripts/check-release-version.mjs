@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 
-const tag = (process.env.GITHUB_REF_NAME ?? '').trim();
+const tag = (process.argv[2] ?? process.env.GITHUB_REF_NAME ?? '').trim();
 if (!tag) {
-  console.error('GITHUB_REF_NAME is missing. Release runs must be triggered by a v* tag.');
+  console.error('Provide a release tag or set GITHUB_REF_NAME. Release runs must target v* tags.');
   process.exit(1);
 }
 
