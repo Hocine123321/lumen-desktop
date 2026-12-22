@@ -68,8 +68,12 @@ describe('Gemini text planner adapter', () => {
 
     expect(seenUrl).toContain('gemini-4-neon:generateContent');
     expect(seenUrl.toLowerCase()).not.toContain('openai');
-    expect(seenBody).toContain('"label":"OK"');
-    expect(seenBody).toContain('Lumen target');
+    const body = JSON.parse(seenBody) as {
+      contents: Array<{ parts: Array<{ text: string }> }>;
+    };
+    const sentPrompt = body.contents[0].parts[0].text;
+    expect(sentPrompt).toContain('"label":"OK"');
+    expect(sentPrompt).toContain('Lumen target');
     expect(plan.title).toBe('Click OK');
     expect(plan.steps[0].kind).toBe('click');
     expect(plan.steps[0].target).toEqual({ role: 'button', label: 'OK', exact: true });

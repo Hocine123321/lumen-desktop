@@ -70,8 +70,8 @@ export async function getActiveWindow(): Promise<DesktopWindow | null> {
 }
 
 export function imageDifference(before: Electron.NativeImage, after: Electron.NativeImage): number {
-  const a = before.getBitmap();
-  const b = after.getBitmap();
+  const a = before.toBitmap();
+  const b = after.toBitmap();
   if (a.length === 0 || b.length === 0 || a.length !== b.length) return 1;
   let samples = 0;
   let changed = 0;
