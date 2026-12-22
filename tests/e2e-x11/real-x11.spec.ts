@@ -110,7 +110,7 @@ async function resolveXmessageFont(): Promise<string[]> {
 async function openTargetWindow(): Promise<{ exit: Promise<number | null> }> {
   const { exit } = spawnXmessage();
   const id = await findXmessageWindow();
-  await xdotool(['windowmove', id, '80', '120']);
+  await xdotool(['windowmove', id, '10', '10']);
   await xdotool(['windowraise', id]).catch(() => undefined);
   await xdotool(['windowactivate', id]).catch(() => undefined);
   await wait(450);

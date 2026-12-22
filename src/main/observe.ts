@@ -3,7 +3,7 @@ import type { DesktopObservation, DesktopWindow, Rect, ResolvedTarget } from '..
 import { normalizeText, truncate } from '../shared/targets';
 import { observeAccessibility } from './accessibility';
 import { captureScreenshot, getActiveWindow } from './desktop';
-import { ocrImage } from './ocr';
+import { ocrCrop, ocrImage } from './ocr';
 
 const CACHE_MS = 900;
 const FIXTURE_BOUNDS: Rect = { x: 0, y: 0, width: 960, height: 540 };
@@ -85,6 +85,29 @@ function fallbackScratchBounds(display: Rect): Rect {
   };
 }
 
+function screenRectToImageRect(
+  area: Rect,
+  display: Rect,
+  image: { width: number; height: number }
+): Rect | null {
+  if (
+    area.x + area.width <= display.x ||
+    area.x >= display.x + display.width ||
+    area.y + area.height <= display.y ||
+    area.y >= display.y + display.height
+  ) {
+    return null;
+  }
+  const scaleX = image.width / Math.max(1, display.width);
+  const scaleY = image.height / Math.max(1, display.height);
+  const left = Math.max(0, Math.floor((area.x - display.x) * scaleX));
+  const top = Math.max(0, Math.floor((area.y - display.y) * scaleY));
+  const right = Math.min(image.width, Math.ceil((area.x + area.width - display.x) * scaleX));
+  const bottom = Math.min(image.height, Math.ceil((area.y + area.height - display.y) * scaleY));
+  if (right - left < 2 || bottom - top < 2) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 export async function observeDesktop(options: ObserveOptions): Promise<DesktopObservation> {
   if (options.fixture) return fixtureObservation();
   if (cache && Date.now() - cache.at <= CACHE_MS) return cache.observation;
@@ -123,25 +146,62 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   if (ocrResult.notice) notices.push(ocrResult.notice);
 
   let ocrTargets: ResolvedTarget[] = [];
-  if (shotOutcome.ok && ocrResult.targets.length > 0) {
+  let ocrStatus: DesktopObservation['ocr'] = shotOutcome.ok
+    ? ocrResult.status
+    : 'unavailable';
+  if (shotOutcome.ok) {
     const shot = shotOutcome.shot;
     const scaleX = display.width / Math.max(1, shot.width);
     const scaleY = display.height / Math.max(1, shot.height);
-    const mapped: ResolvedTarget[] = [];
+    const toScreen = (bounds: Rect): Rect => ({
+      x: Math.round(display.x + bounds.x * scaleX),
+      y: Math.round(display.y + bounds.y * scaleY),
+      width: Math.max(1, Math.round(bounds.width * scaleX)),
+      height: Math.max(1, Math.round(bounds.height * scaleY))
+    });
+    const imageSize = shot.image.getSize();
+
+    // OCR the active external window separately when it is a modest-size crop.
+    // It isolates dialog controls from the rest of the screen and gives the
+    // resolver tighter, higher-quality OCR targets.
+    const activeTargets: ResolvedTarget[] = [];
+    const active = activeWindow as DesktopWindow | null;
+    if (
+      active &&
+      active.bounds.width >= 8 &&
+      active.bounds.height >= 8 &&
+      !(options.excludeRect && centerInside(active.bounds, options.excludeRect))
+    ) {
+      const cropRect = screenRectToImageRect(active.bounds, display, imageSize);
+      if (cropRect && cropRect.width * cropRect.height <= shot.width * shot.height * 0.7) {
+        const cropResult = await ocrCrop(shot.image, cropRect);
+        if (cropResult.status === 'ready') {
+          for (const target of cropResult.targets) {
+            const bounds = toScreen({
+              x: cropRect.x + target.bounds.x,
+              y: cropRect.y + target.bounds.y,
+              width: target.bounds.width,
+              height: target.bounds.height
+            });
+            if (bounds.width < 2 || bounds.height < 2) continue;
+            activeTargets.push({ ...target, bounds });
+          }
+        }
+      }
+    }
+
+    const fullTargets: ResolvedTarget[] = [];
     for (const target of ocrResult.targets) {
-      const bounds: Rect = {
-        x: Math.round(display.x + target.bounds.x * scaleX),
-        y: Math.round(display.y + target.bounds.y * scaleY),
-        width: Math.max(1, Math.round(target.bounds.width * scaleX)),
-        height: Math.max(1, Math.round(target.bounds.height * scaleY))
-      };
+      const bounds = toScreen(target.bounds);
       if (bounds.width < 2 || bounds.height < 2) continue;
       const mappedTarget: ResolvedTarget = { ...target, bounds };
       if (options.excludeRect && centerInside(mappedTarget.bounds, options.excludeRect)) continue;
       if (duplicatesAccessibilityTarget(mappedTarget, accessibility.targets)) continue;
-      mapped.push(mappedTarget);
+      if (duplicatesAccessibilityTarget(mappedTarget, activeTargets)) continue;
+      fullTargets.push(mappedTarget);
     }
-    ocrTargets = mapped.slice(0, 30);
+    ocrTargets = [...activeTargets, ...fullTargets].slice(0, 30);
+    if (ocrTargets.length > 0) ocrStatus = 'ready';
   }
 
   const scratchBounds: Rect = options.excludeRect ?? fallbackScratchBounds(display);
@@ -155,7 +215,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     activeWindow: activeWindow as DesktopWindow | null,
     targets,
     accessibility: accessibility.status,
-    ocr: shotOutcome.ok ? ocrResult.status : 'unavailable',
+    ocr: ocrStatus,
     notice: notices.length > 0 ? notices.join(' · ') : undefined
   };
   cache = { at: Date.now(), observation };
