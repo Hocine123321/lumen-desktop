@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 let app: ElectronApplication;
 let page: Page;
 const children: ChildProcess[] = [];
+let xmessageFontArgs: string[] = [];
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,7 +63,12 @@ async function findXmessageWindow(): Promise<string> {
 function spawnXmessage(): { exit: Promise<number | null> } {
   const child = spawn(
     'xmessage',
-    ['-buttons', 'Send:101,Delete:102,OK:103', 'Lumen X11 target window'],
+    [
+      ...xmessageFontArgs,
+      '-buttons',
+      'Send:101,Delete:102,OK:103',
+      'Lumen X11 target window'
+    ],
     { stdio: 'ignore' }
   );
   children.push(child);
@@ -77,6 +83,28 @@ function spawnXmessage(): { exit: Promise<number | null> } {
     child.once('error', () => finish(null));
   });
   return { exit };
+}
+
+async function resolveXmessageFont(): Promise<string[]> {
+  const candidates = [
+    '-misc-fixed-medium-r-normal--20-200-75-75-c-100-iso10646-1',
+    '-misc-fixed-medium-r-normal--24-240-75-75-c-120-iso10646-1',
+    '10x20',
+    '12x24'
+  ];
+  for (const candidate of candidates) {
+    try {
+      const { stdout } = await execFileAsync('xlsfonts', ['-fn', candidate], {
+        timeout: 3000
+      });
+      if (String(stdout).trim()) {
+        return ['-xrm', `*font: ${candidate}`];
+      }
+    } catch {
+      // Try the next larger font.
+    }
+  }
+  return [];
 }
 
 async function openTargetWindow(): Promise<{ exit: Promise<number | null> }> {
@@ -130,6 +158,7 @@ test.describe.serial('Lumen real X11 session', () => {
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByTestId('status')).toHaveText(/idle/i);
     await expect(page.getByTestId('show-me')).toBeVisible({ timeout: 15_000 });
+    xmessageFontArgs = await resolveXmessageFont();
 
     const lumenId = await findLumenWindow();
     await xdotool(['windowmove', lumenId, '690', '280']);
