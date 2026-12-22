@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import { createInitialSession, sessionReducer } from '../../src/shared/stateMachine';
+import { getScriptedPlan } from '../../src/shared/scriptedProvider';
+
+describe('session state machine', () => {
+  it('runs a non-approval plan through executing, verifying, and done', () => {
+    let state = createInitialSession('read-only');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    expect(state.status).toBe('listening');
+    const plan = getScriptedPlan('show-me');
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan });
+    expect(state.status).toBe('executing');
+    state = sessionReducer(state, { type: 'STEP_COMPLETE' });
+    expect(state.status).toBe('verifying');
+    state = sessionReducer(state, { type: 'VERIFY_COMPLETE' });
+    expect(state.status).toBe('done');
+  });
+
+  it('waits for approval and continues after approve', () => {
+    let state = createInitialSession('drive');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    const plan = getScriptedPlan('approval');
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan });
+    expect(state.status).toBe('awaiting_approval');
+    expect(state.approved).toBe(false);
+    state = sessionReducer(state, { type: 'APPROVE' });
+    expect(state.status).toBe('executing');
+    expect(state.approved).toBe(true);
+  });
+
+  it('denies approval without executing', () => {
+    let state = createInitialSession('drive');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('prompt-injection') });
+    expect(state.status).toBe('awaiting_approval');
+    state = sessionReducer(state, { type: 'DENY' });
+    expect(state.status).toBe('stopped');
+  });
+
+  it('stops from executing and ignores stale step completions', () => {
+    let state = createInitialSession('drive');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('type-note') });
+    state = sessionReducer(state, { type: 'STOP' });
+    expect(state.status).toBe('stopped');
+    expect(state.plan).toBeNull();
+    state = sessionReducer(state, { type: 'STEP_COMPLETE' });
+    expect(state.status).toBe('stopped');
+  });
+
+  it('does not change mode while executing', () => {
+    let state = createInitialSession('read-only');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('type-note') });
+    state = sessionReducer(state, { type: 'SET_MODE', mode: 'drive' });
+    expect(state.mode).toBe('read-only');
+  });
+});

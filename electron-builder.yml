@@ -1,0 +1,19 @@
+appId: app.lumen.desktop
+productName: Lumen
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+linux:
+  category: Utility
+  executableName: lumen
+  maintainer: Lumen Prototype <prototype@example.invalid>
+  target:
+    - AppImage
+    - deb
+appImage:
+  artifactName: Lumen-${arch}.${ext}
+deb:
+  packageName: lumen
+  artifactName: lumen_${arch}.${ext}
