@@ -13,17 +13,24 @@ export async function captureScreenshot(): Promise<Screenshot> {
   const bounds = display.bounds;
   const width = Math.max(1, Math.round(bounds.width));
   const height = Math.max(1, Math.round(bounds.height));
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: { width, height }
-  });
-  const source =
-    sources.find((entry) => entry.display_id === String(display.id)) ?? sources[0];
-  if (!source || source.thumbnail.isEmpty()) {
-    throw new Error('No X11 screen source is available for capture.');
+  const attempts: Array<{ width: number; height: number }> = [
+    { width, height },
+    { width: Math.min(width, 1280), height: Math.min(height, 720) },
+    { width: Math.min(width, 960), height: Math.min(height, 540) }
+  ];
+  for (const size of attempts) {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: size
+    });
+    const source =
+      sources.find((entry) => entry.display_id === String(display.id)) ?? sources[0];
+    if (source && !source.thumbnail.isEmpty()) {
+      const actual = source.thumbnail.getSize();
+      return { image: source.thumbnail, width: actual.width, height: actual.height };
+    }
   }
-  const size = source.thumbnail.getSize();
-  return { image: source.thumbnail, width: size.width, height: size.height };
+  throw new Error('No X11 screen source is available for capture.');
 }
 
 function parseGeometry(output: string): Rect | null {

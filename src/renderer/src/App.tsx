@@ -968,6 +968,18 @@ export default function App() {
                 {observationCounts.accessibility} accessibility targets · {observationCounts.ocr}{' '}
                 OCR targets · {observation.targets.length} total
               </div>
+              {observation.targets.length > 0 ? (
+                <div className="step-target" data-testid="observation-targets">
+                  {observation.targets
+                    .slice(0, 8)
+                    .map(
+                      (target) =>
+                        `${truncate(target.label, 40)} (${target.role}, ${sourceLabel(target.source)})`
+                    )
+                    .join(' · ')}
+                  {observation.targets.length > 8 ? ' …' : ''}
+                </div>
+              ) : null}
               {observation.notice ? (
                 <div className="step-target">{observation.notice}</div>
               ) : null}

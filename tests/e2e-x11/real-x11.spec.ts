@@ -100,6 +100,18 @@ async function expectExit(
   expect(result).toBe(expectedCode);
 }
 
+async function waitForSessionEnd(): Promise<void> {
+  await expect(page.getByTestId('status')).toHaveText(/done|error/, { timeout: 35_000 });
+  const status = (await page.getByTestId('status').textContent())?.trim();
+  if (status === 'done') return;
+  const error = (await page.getByTestId('error').textContent().catch(() => '')) ?? '';
+  const observation = (await page.getByTestId('observation').textContent().catch(() => '')) ?? '';
+  const log = (await page.getByTestId('action-log').textContent().catch(() => '')) ?? '';
+  throw new Error(
+    `Session ended with "${status ?? 'unknown'}": ${error}\nObservation: ${observation}\nLog: ${log}`
+  );
+}
+
 test.describe.serial('Lumen real X11 session', () => {
   test.beforeAll(async () => {
     app = await electron.launch({
@@ -152,7 +164,7 @@ test.describe.serial('Lumen real X11 session', () => {
     const { exit } = await openTargetWindow();
     await page.getByTestId('request-input').fill('Click OK');
     await page.getByTestId('plan-run').click();
-    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await waitForSessionEnd();
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('Plan: Click OK');
     await expect(log).toContainText('xdotool click on "OK"');
@@ -171,7 +183,7 @@ test.describe.serial('Lumen real X11 session', () => {
     await expect(page.getByTestId('approval-target')).toContainText('Send', { timeout: 15_000 });
     await expect(page.getByTestId('approval-target')).toContainText('OCR', { timeout: 15_000 });
     await page.getByTestId('approve').click();
-    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await waitForSessionEnd();
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('Approved: Send the prepared message');
     await expect(log).toContainText('xdotool click on "Send"');
@@ -189,7 +201,7 @@ test.describe.serial('Lumen real X11 session', () => {
     await expect(page.getByTestId('approval-target')).toContainText('Delete', { timeout: 15_000 });
     await expect(page.getByTestId('approval-target')).toContainText('OCR', { timeout: 15_000 });
     await page.getByTestId('approve').click();
-    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await waitForSessionEnd();
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('Approved: Delete the selected item');
     await expect(log).toContainText('xdotool click on "Delete"');
@@ -202,7 +214,7 @@ test.describe.serial('Lumen real X11 session', () => {
     await page.getByTestId('scratch').fill('');
     await page.getByTestId('request-input').fill('Type "Lumen X11 note"');
     await page.getByTestId('plan-run').click();
-    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await waitForSessionEnd();
     await expect(page.getByTestId('scratch')).toHaveValue('Lumen X11 note', { timeout: 10_000 });
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('xdotool type');

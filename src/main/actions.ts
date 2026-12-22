@@ -352,7 +352,9 @@ export class ActionExecutor {
     if (resolved) {
       detail += ` on "${truncate(resolved.label, 80)}" (${roleLabel(resolved.role)}, ${sourceLabel(
         resolved.source
-      )} · ${Math.round(resolved.confidence * 100)}%)`;
+      )} · ${Math.round(resolved.confidence * 100)}% at ${resolved.bounds.x},${
+        resolved.bounds.y
+      } ${resolved.bounds.width}×${resolved.bounds.height})`;
     } else if (step.kind === 'send') {
       detail += ' (Return)';
     } else if (step.kind === 'delete') {
