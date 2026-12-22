@@ -91,7 +91,7 @@ GitHub Actions:
 
 - `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 `desktopCapturer` + `xdotool` e2e under Xvfb + openbox on push/PR.
 - `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes and uploads them with checksums as workflow artifacts.
-- `.github/workflows/release.yml` runs only on `v*` tags, verifies the tag matches `package.json`, builds the installers, and publishes a GitHub Release with the assets. First run is still pending the first tag.
+- `.github/workflows/release.yml` runs on `v*` tags or versioned `package.json` changes on `main`, verifies the tag/version, builds, and publishes a GitHub Release. `v0.1.0` is live.
 - See [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for the release and compiler plan.
 
 ## Known limitations (on purpose)
@@ -104,7 +104,7 @@ GitHub Actions:
 - No real email send/delete; approvals are mock send gates.
 - No OpenAI models or packages. No API keys are required for the default path.
 - Unsigned installers, no auto-update, no Snap/Flatpak/rpm, no enterprise SSO/DLP/audit export.
-- The tag-triggered GitHub Release workflow is defined but has not run until the first `v*` tag is pushed.
+- The `v0.1.0` release was created from a versioned package commit; the direct pre-existing-tag path has not been separately exercised yet.
 - The screen may contain sensitive data; keep password managers closed and use Stop.
 
 ## Layout

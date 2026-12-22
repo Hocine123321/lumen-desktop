@@ -6,7 +6,7 @@ This plan covers the three GitHub Actions workflows that compile, test, package,
 
 - Every push and pull request is checked without secrets.
 - Every push to `main` produces downloadable Linux x64 `.AppImage` and `.deb` files.
-- A `v*` tag produces a GitHub Release with the installers, checksums, and update metadata.
+- A `v*` tag, or a versioned `package.json` change on `main`, produces a GitHub Release with the installers, checksums, and update metadata.
 - The release job refuses to publish when the tag and `package.json` version disagree.
 - No private Actions minutes are required; the main repo is public.
 - No OpenAI models, keys, or packages are involved in any workflow.
@@ -17,7 +17,7 @@ This plan covers the three GitHub Actions workflows that compile, test, package,
 |---|---|---|---|---|
 | `ci.yml` | Push to `main`, pull request | Typecheck, unit tests, build, fixture Electron e2e, real X11 capture + `xdotool` e2e under Xvfb + openbox | `lumen-e2e-results` artifact with screenshots | None |
 | `linux-packages.yml` | Push to `main`, `workflow_dispatch` | Typecheck, unit tests, AppImage + deb build, checksums | `lumen-linux-x64-installers` artifact | None |
-| `release.yml` | Push of a `v*` tag | Version gate, typecheck, unit tests, AppImage + deb build, checksums, asset upload | GitHub Release assets | Creates a draft, uploads all assets, then publishes it as latest |
+| `release.yml` | Push of a `v*` tag, or a `package.json`/`release.yml` change on `main` | Version gate, typecheck, unit tests, AppImage + deb build, checksums, asset upload | GitHub Release assets | Resolves `v<package version>` (or the pushed tag), creates the tag if needed, uploads assets, then publishes as latest |
 
 Only `Hocine123321/lumen-desktop` runs the jobs. The former `lumen-desktop-ci` mirror keeps the same code but skips its jobs, so there are no duplicate runs or billing failures.
 
@@ -95,19 +95,19 @@ The workflow uploads the four files as the `lumen-linux-x64-installers` artifact
 
 ### Trigger and permissions
 
-- Trigger: push of a tag matching `v*`.
-- Permissions: `contents: write` so the workflow can create and edit the GitHub Release with `GITHUB_TOKEN`.
+- Trigger: push of a tag matching `v*`, or a `package.json`/`release.yml` change on `main`. The branch path lets a versioned package commit create `v<package version>` (and its tag) if it does not exist.
+- Permissions: `contents: write` so the workflow can create the tag, create/edit the GitHub Release, and upload assets with `GITHUB_TOKEN`.
 - Job is guarded to `Hocine123321/lumen-desktop`.
 
 ### Version gate
 
-Before installing dependencies:
+Before installing dependencies, the workflow resolves the intended tag and runs:
 
 ```bash
-node scripts/check-release-version.mjs
+node scripts/check-release-version.mjs "$tag"
 ```
 
-The script requires `GITHUB_REF_NAME` to equal `v` plus the `package.json` version. Examples:
+On a tag push, `$tag` is `GITHUB_REF_NAME`. On a main branch push, it is `v` plus the `package.json` version. The script requires that value to equal `v` plus the `package.json` version. Examples:
 
 - `package.json` version `0.1.0` requires tag `v0.1.0`.
 - A tag `v0.2.0` with version `0.1.0` fails before building or publishing.
@@ -116,13 +116,13 @@ This prevents a release whose tag, package metadata, and artifacts disagree.
 
 ### Release steps
 
-1. Check out the full tag history.
-2. Verify the tag/version match.
+1. Check out the full tag/commit history.
+2. Resolve the release tag and verify it against `package.json`.
 3. Install dependencies.
 4. Run `pnpm typecheck` and `pnpm test`.
 5. Build with `pnpm dist:linux`.
 6. Write `release/SHA256SUMS.txt` for the AppImage and deb.
-7. Create a **draft** GitHub Release with generated notes.
+7. Create a **draft** GitHub Release with generated notes. On a branch push, this uses `--target $GITHUB_SHA` and creates the missing `v0.1.0` tag; on a tag push, it uses the existing tag.
 8. Upload the AppImage, deb, checksums, and `latest-linux.yml` with `--clobber`.
 9. Publish the draft as the latest release.
 
@@ -143,33 +143,34 @@ The draft-first flow means a partial upload is not visible as a normal release. 
 
 ## How to cut a release
 
-1. Decide the version. Example: `0.1.0` for the first prototype release.
+1. Decide the version. `0.1.0` is the first prototype release.
 2. Update `package.json` to that version.
-3. Commit the version bump.
-4. Push `main` to the public repo.
-5. Verify the `linux-packages.yml` run is green and the artifact installs.
-6. Create and push the matching tag:
+3. Commit the version bump (and release workflow/package metadata changes if needed).
+4. Push `main` to the public repo. The `package.json` path triggers the Release workflow, which creates `v<version>` if it is missing.
+5. Alternative: push the matching tag yourself after the package build is green:
 
 ```bash
 git tag -a v0.1.0 -m "Lumen 0.1.0 prototype"
 git push github v0.1.0
 ```
 
-7. Watch the `Release` workflow. It must pass the version gate, tests, build, checksums, draft creation, upload, and publish.
-8. Open the GitHub Release and confirm:
+6. Watch the `Release` workflow. It must pass the version gate, tests, build, checksums, draft creation, tag creation (when needed), upload, and publish.
+7. Open the GitHub Release and confirm:
 
 - `Lumen-x86_64.AppImage`
 - `lumen_amd64.deb`
 - `SHA256SUMS.txt`
-- `latest-linux.yml` (if present)
+- `latest-linux.yml`
 
-9. Download both installers and verify the checksums on Linux:
+8. Download both installers and verify the checksums on Linux:
 
 ```bash
 sha256sum -c SHA256SUMS.txt
 ```
 
-10. Run the manual checklist in [PROTOTYPE.md](PROTOTYPE.md) on a real X11/XWayland desktop.
+9. Run the manual checklist in [PROTOTYPE.md](PROTOTYPE.md) on a real X11/XWayland desktop.
+
+**First release status:** `v0.1.0` was created from `9ea3c08` and published successfully by [Release run 51176066355](https://github.com/Hocine123321/lumen-desktop/actions/runs/51176066355). The workflow created the missing tag from the versioned package commit; the direct pre-existing-tag path has not been exercised separately yet.
 
 ## Release channels and future tags
 
@@ -190,7 +191,7 @@ Current `release.yml` treats every `v*` tag as a normal latest release. Pre-rele
 | Installer is wrong after publishing | Re-run after fixing the build, or upload a replacement asset on a new patch tag |
 | Version mismatch | Bump `package.json`, commit, delete the bad tag/release, and create a new tag |
 | Bad release should be hidden | Mark it as a draft or delete the GitHub Release; keep the tag only if it is still correct |
-| Workflow needs a test before tagging | Use `linux-packages.yml` on `main`; the tag workflow itself has not run until the first tag |
+| Workflow needs a test before tagging | Use `linux-packages.yml` on `main`; the package.json-triggered Release path now creates the missing tag and release together |
 
 ## Security and permissions
 
@@ -205,7 +206,7 @@ Current `release.yml` treats every `v*` tag as a normal latest release. Pre-rele
 ## Known gaps
 
 - The AppImage and deb are **unsigned**. Linux may show an unknown-publisher warning on some desktops.
-- The tag-triggered release workflow is defined but has not run until the first `v*` tag is pushed.
+- The branch-triggered release path has run for `v0.1.0`; the direct pre-existing `v*` tag push path has not yet run separately.
 - No `pnpm-lock.yaml` is committed; workflows use `--no-frozen-lockfile`. Commit the lockfile, then switch to `--frozen-lockfile` and restore pnpm caching.
 - `latest-linux.yml` is uploaded, but the app does not use `electron-updater` yet, so builds do not auto-update.
 - Linux x64 only; no arm64, rpm, Snap, Flatpak, Windows, or macOS package.
