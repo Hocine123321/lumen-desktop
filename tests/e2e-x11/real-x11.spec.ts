@@ -43,7 +43,8 @@ async function findXmessageWindow(): Promise<string> {
   while (Date.now() < end) {
     for (const args of [
       ['search', '--onlyvisible', '--class', 'Xmessage'],
-      ['search', '--onlyvisible', '--name', '^xmessage$']
+      ['search', '--onlyvisible', '--classname', 'xmessage'],
+      ['search', '--onlyvisible', '--name', 'xmessage']
     ]) {
       try {
         const out = await xdotool(args);

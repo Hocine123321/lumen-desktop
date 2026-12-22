@@ -1254,6 +1254,13 @@ export default function App() {
               then verifies the result. This is a real input action in Drive mode.
             </p>
             <div className="modal-actions">
+              <button
+                className="button"
+                data-testid="stop-session-modal"
+                onClick={stopSession}
+              >
+                Stop
+              </button>
               <button className="button" data-testid="deny" onClick={denyPlan}>
                 Deny
               </button>

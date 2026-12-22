@@ -135,13 +135,38 @@ export function parseOcrTsv(tsv: string): ResolvedTarget[] {
 export async function ocrImage(image: Electron.NativeImage): Promise<OcrResult> {
   const file = path.join(tmpdir(), `lumen-ocr-${randomUUID()}.png`);
   try {
-    await writeFile(file, image.toPNG());
+    const originalSize = image.getSize();
+    const upscale =
+      originalSize.width <= 1920 && originalSize.height <= 1200 ? 1.6 : 1;
+    const prepared =
+      upscale > 1
+        ? image.resize({
+            width: Math.max(1, Math.round(originalSize.width * upscale)),
+            height: Math.max(1, Math.round(originalSize.height * upscale)),
+            quality: 'best'
+          })
+        : image;
+    const preparedSize = prepared.getSize();
+    const scaleX = preparedSize.width / Math.max(1, originalSize.width);
+    const scaleY = preparedSize.height / Math.max(1, originalSize.height);
+    await writeFile(file, prepared.toPNG());
     const { stdout } = await execFileAsync(
       'tesseract',
       [file, 'stdout', '--psm', '11', 'tsv'],
-      { timeout: 8000, maxBuffer: 8 * 1024 * 1024 }
+      { timeout: 12000, maxBuffer: 8 * 1024 * 1024 }
     );
-    const targets = parseOcrTsv(String(stdout));
+    let targets = parseOcrTsv(String(stdout));
+    if (scaleX !== 1 || scaleY !== 1) {
+      targets = targets.map((target) => ({
+        ...target,
+        bounds: {
+          x: Math.round(target.bounds.x / scaleX),
+          y: Math.round(target.bounds.y / scaleY),
+          width: Math.max(1, Math.round(target.bounds.width / scaleX)),
+          height: Math.max(1, Math.round(target.bounds.height / scaleY))
+        }
+      }));
+    }
     return targets.length > 0
       ? { status: 'ready', targets }
       : { status: 'empty', targets: [], notice: 'OCR found no readable screen text.' };

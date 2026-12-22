@@ -97,7 +97,7 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     await page.getByTestId('plan-run').click();
     await expect(page.getByTestId('approval-modal')).toBeVisible();
     await expect(page.getByTestId('approval-target')).toContainText('Resolved target: Send');
-    await page.getByTestId('stop-session').click();
+    await page.getByTestId('stop-session-modal').click();
     await expect(page.getByTestId('status')).toHaveText('stopped');
     await expect(page.getByTestId('approval-modal')).toBeHidden();
     await expect(page.getByTestId('action-log')).toContainText('Stopped by user');
