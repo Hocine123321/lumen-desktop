@@ -7,9 +7,18 @@ import { registerShortcuts, unregisterShortcuts } from './shortcuts';
 import { XdotoolDriver } from './driver/xdotool';
 import { FixtureDriver } from './driver/fixture';
 import type { ComputerDriver } from './driver/types';
-import { driverActionSchema, overlayStateSchema, settingsSchema } from '../shared/schemas';
-import type { DriverAction, Settings } from '../shared/types';
+import {
+  desktopObservationSchema,
+  overlayStateSchema,
+  planStepSchema,
+  semanticTargetSchema,
+  settingsSchema
+} from '../shared/schemas';
+import type { DesktopObservation, Settings } from '../shared/types';
 import { requestGeminiPlan } from '../shared/geminiProvider';
+import { ActionExecutor } from './actions';
+import { closeAccessibility } from './accessibility';
+import { observeDesktop, invalidateObservationCache, scratchResolvedTarget } from './observe';
 
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform', 'x11');
@@ -37,13 +46,59 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isFixtureCapture(): boolean {
+  return process.env.LUMEN_CAPTURE === 'fixture' || !process.env.DISPLAY;
+}
+
+function applyEnvOverrides(settings: Settings): Settings {
+  const provider = process.env.LUMEN_PROVIDER;
+  if (provider === 'scripted' || provider === 'gemini') {
+    return { ...settings, provider };
+  }
+  return settings;
+}
+
 async function resolveDriver(requested: Settings['driver']): Promise<ComputerDriver> {
   const forceFixture = process.env.LUMEN_DRIVER === 'fixture';
   const wantXdotool =
-    !forceFixture && (requested === 'xdotool' || (requested === 'auto' && process.env.LUMEN_DRIVER !== 'fixture'));
+    !forceFixture &&
+    (requested === 'xdotool' || (requested === 'auto' && process.env.LUMEN_DRIVER !== 'fixture'));
   if (wantXdotool && (await xdotoolDriver.isAvailable())) return xdotoolDriver;
   return fixtureDriver;
 }
+
+async function observeForApp(): Promise<DesktopObservation> {
+  const fixture = isFixtureCapture();
+  const excludeRect =
+    !fixture && mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+  const excludePids = new Set<number>([process.pid]);
+  try {
+    for (const metric of app.getAppMetrics()) excludePids.add(metric.pid);
+  } catch {
+    // Process metrics are best effort; process.pid still excludes the main process.
+  }
+  return observeDesktop({
+    fixture,
+    excludeRect,
+    excludePids: [...excludePids]
+  });
+}
+
+function scratchTargetForApp() {
+  const bounds =
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.getContentBounds()
+      : screen.getPrimaryDisplay().bounds;
+  return scratchResolvedTarget(bounds);
+}
+
+const actionExecutor = new ActionExecutor({
+  getDriver: () => resolveDriver(currentSettings.driver),
+  observe: observeForApp,
+  invalidateObservation: invalidateObservationCache,
+  focusScratch,
+  scratchTarget: scratchTargetForApp
+});
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -90,13 +145,13 @@ async function focusScratch(): Promise<void> {
 
 function registerIpc(): void {
   ipcMain.handle('app:get-settings', async () => {
-    currentSettings = (await settingsStore?.load()) ?? currentSettings;
+    currentSettings = applyEnvOverrides((await settingsStore?.load()) ?? currentSettings);
     return currentSettings;
   });
 
   ipcMain.handle('settings:save', async (_event, input: unknown) => {
     const parsed = settingsSchema.parse(input) as Settings;
-    currentSettings = (await settingsStore?.save(parsed)) ?? parsed;
+    currentSettings = applyEnvOverrides((await settingsStore?.save(parsed)) ?? parsed);
     return currentSettings;
   });
 
@@ -116,13 +171,17 @@ function registerIpc(): void {
     await overlay?.update(state);
   });
 
-  ipcMain.handle('driver:run', async (_event, input: unknown) => {
-    const action = driverActionSchema.parse(input) as DriverAction;
-    if (action.type === 'type' && action.focusScratch) {
-      await focusScratch();
-    }
-    const driver = await resolveDriver(currentSettings.driver);
-    return driver.run(action);
+  ipcMain.handle('desktop:observe', async () => observeForApp());
+
+  ipcMain.handle('target:resolve', async (_event, input: unknown) => {
+    if (input === null || input === undefined) return null;
+    const target = semanticTargetSchema.parse(input);
+    return actionExecutor.resolveTarget(target);
+  });
+
+  ipcMain.handle('action:execute', async (_event, input: unknown) => {
+    const step = planStepSchema.parse(input);
+    return actionExecutor.execute(step);
   });
 
   ipcMain.handle('driver:smoke', async () => {
@@ -142,16 +201,18 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('provider:gemini', async (_event, input: unknown) => {
-    const prompt = typeof (input as { prompt?: unknown })?.prompt === 'string' ? (input as { prompt: string }).prompt : '';
+    const record = (input ?? {}) as { prompt?: unknown; observation?: unknown };
+    const prompt = typeof record.prompt === 'string' ? record.prompt : '';
+    const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
     const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
-    return requestGeminiPlan({ apiKey, prompt });
+    return requestGeminiPlan({ apiKey, prompt, observation });
   });
 }
 
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   settingsStore = new SettingsStore();
-  currentSettings = await settingsStore.load();
+  currentSettings = applyEnvOverrides(await settingsStore.load());
   mainWindow = createMainWindow();
   capture = new CaptureService((frame) => {
     mainWindow?.webContents.send('capture:frame', frame);
@@ -174,4 +235,5 @@ app.on('before-quit', () => {
   capture?.stop();
   overlay?.dispose();
   unregisterShortcuts();
+  closeAccessibility();
 });

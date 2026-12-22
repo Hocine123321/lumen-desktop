@@ -25,13 +25,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Install Linux Electron and driver dependencies
+      - name: Install Linux Electron, accessibility, and driver dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             xvfb openbox xdotool libgtk-3-0 libnss3 libasound2t64 libgbm1 \
             libxss1 libxtst6 libatspi2.0-0 libuuid1 libsecret-1-0 \
-            libnotify4 xdg-utils
+            libnotify4 xdg-utils \
+            x11-utils at-spi2-core dbus-x11 tesseract-ocr tesseract-ocr-eng
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
       - name: Typecheck
@@ -42,9 +43,9 @@ jobs:
         run: pnpm build
       - name: Electron e2e under Xvfb (fixture capture and driver)
         run: xvfb-run -a pnpm test:e2e
-      - name: Electron e2e under Xvfb (real screen capture and xdotool)
+      - name: Electron e2e under Xvfb (real screen capture, OCR, and xdotool)
         run: |
-          xvfb-run -a -s "-screen 0 1280x1024x24" bash -c \
+          xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- bash -c \
             'openbox --sm-disable >/tmp/openbox.log 2>&1 & sleep 1; pnpm test:e2e:x11'
       - name: Upload e2e results
         if: always()

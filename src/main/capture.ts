@@ -1,5 +1,10 @@
-import { desktopCapturer } from 'electron';
+import { desktopCapturer, screen } from 'electron';
 import type { CaptureFrame } from '../shared/types';
+
+const FIXTURE_INTERVAL_MS = 900;
+const SCREEN_INTERVAL_MS = 450;
+const PREVIEW_MAX_WIDTH = 960;
+const PREVIEW_MAX_HEIGHT = 540;
 
 function escapeXml(value: string): string {
   return value
@@ -12,6 +17,7 @@ function escapeXml(value: string): string {
 
 export class CaptureService {
   private timer: NodeJS.Timeout | null = null;
+  private running = false;
   private mode: 'screen' | 'fixture' = 'fixture';
   private ticks = 0;
 
@@ -21,50 +27,75 @@ export class CaptureService {
     this.stop();
     this.mode =
       requested === 'fixture' || process.env.LUMEN_CAPTURE === 'fixture' ? 'fixture' : 'screen';
+    this.running = true;
     this.ticks = 0;
-    void this.tick();
-    this.timer = setInterval(() => void this.tick(), 1000);
+    this.schedule(0);
     return {
       ok: true,
-      detail: this.mode === 'fixture' ? 'Fixture capture started.' : 'Screen capture started.'
+      detail: this.mode === 'fixture' ? 'Fixture capture started.' : 'Continuous screen capture started.'
     };
   }
 
   stop(): void {
+    this.running = false;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
   }
 
+  private schedule(delayMs: number): void {
+    if (!this.running) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.tick();
+    }, delayMs);
+  }
+
   private async tick(): Promise<void> {
+    if (!this.running) return;
     this.ticks += 1;
     if (this.mode === 'fixture') {
       this.onFrame(this.fixtureFrame());
+      this.schedule(FIXTURE_INTERVAL_MS);
       return;
     }
     try {
+      const display = screen.getPrimaryDisplay();
+      const bounds = display.bounds;
+      const scale = Math.min(
+        PREVIEW_MAX_WIDTH / Math.max(1, bounds.width),
+        PREVIEW_MAX_HEIGHT / Math.max(1, bounds.height),
+        1
+      );
+      const width = Math.max(1, Math.round(bounds.width * scale));
+      const height = Math.max(1, Math.round(bounds.height * scale));
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
-        thumbnailSize: { width: 960, height: 540 }
+        thumbnailSize: { width, height }
       });
-      const source = sources[0];
-      if (!source) {
-        this.onFrame(this.fixtureFrame('No X11 screen source returned; fixture fallback.'));
-        return;
+      const source =
+        sources.find((entry) => entry.display_id === String(display.id)) ?? sources[0];
+      if (!source || source.thumbnail.isEmpty()) {
+        throw new Error('No X11 screen source returned.');
       }
+      if (!this.running) return;
       const size = source.thumbnail.getSize();
+      const jpeg = source.thumbnail.toJPEG(72);
       this.onFrame({
         sourceName: source.name || 'Screen',
-        dataUrl: source.thumbnail.toDataURL(),
+        dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
         width: size.width,
         height: size.height,
         timestamp: Date.now(),
         mode: 'screen'
       });
+      this.schedule(SCREEN_INTERVAL_MS);
     } catch (error) {
+      if (!this.running) return;
       const message = error instanceof Error ? error.message : String(error);
       this.onFrame(this.fixtureFrame(`Screen capture unavailable: ${message.slice(0, 80)}`));
+      this.schedule(FIXTURE_INTERVAL_MS);
     }
   }
 

@@ -1,4 +1,5 @@
-import type { SessionEvent, SessionMode, SessionState } from './types';
+import { requiresApproval } from './policy';
+import type { Plan, SessionEvent, SessionMode, SessionState } from './types';
 
 export function createInitialSession(mode: SessionMode = 'read-only'): SessionState {
   return {
@@ -11,8 +12,8 @@ export function createInitialSession(mode: SessionMode = 'read-only'): SessionSt
   };
 }
 
-export function planNeedsApproval(plan: SessionState['plan']): boolean {
-  return Boolean(plan?.steps.some((step) => step.requiresApproval));
+export function planNeedsApproval(plan: Plan | null): boolean {
+  return Boolean(plan?.steps.some((step) => requiresApproval(step)));
 }
 
 export function sessionReducer(state: SessionState, event: SessionEvent): SessionState {
@@ -32,11 +33,16 @@ export function sessionReducer(state: SessionState, event: SessionEvent): Sessio
         error: null
       };
     }
+    case 'START_PLANNING': {
+      if (state.status !== 'listening') return state;
+      return { ...state, status: 'planning' };
+    }
     case 'PLAN_RECEIVED': {
       if (!['listening', 'planning'].includes(state.status)) return state;
+      const needsApproval = state.mode === 'drive' && planNeedsApproval(event.plan);
       return {
         ...state,
-        status: planNeedsApproval(event.plan) ? 'awaiting_approval' : 'executing',
+        status: needsApproval ? 'awaiting_approval' : 'executing',
         plan: event.plan,
         stepIndex: 0,
         approved: false,

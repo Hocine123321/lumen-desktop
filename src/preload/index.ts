@@ -1,11 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  ActionResult,
   CaptureFrame,
-  DriverAction,
+  DesktopObservation,
   DriverResult,
   LumenApi,
   OverlayState,
   Plan,
+  PlanStep,
+  ResolvedTarget,
+  SemanticTarget,
   Settings
 } from '../shared/types';
 
@@ -22,10 +26,14 @@ const api: LumenApi = {
   },
   overlayUpdate: (state: OverlayState) =>
     ipcRenderer.invoke('overlay:update', state) as Promise<void>,
-  driverRun: (action: DriverAction) =>
-    ipcRenderer.invoke('driver:run', action) as Promise<DriverResult>,
+  observe: () => ipcRenderer.invoke('desktop:observe') as Promise<DesktopObservation>,
+  resolveTarget: (target: SemanticTarget) =>
+    ipcRenderer.invoke('target:resolve', target) as Promise<ResolvedTarget | null>,
+  executeAction: (step: PlanStep) =>
+    ipcRenderer.invoke('action:execute', step) as Promise<ActionResult>,
   driverSmoke: () => ipcRenderer.invoke('driver:smoke') as Promise<DriverResult>,
-  planWithGemini: (prompt) => ipcRenderer.invoke('provider:gemini', { prompt }) as Promise<Plan>,
+  planWithGemini: (prompt: string, observation: DesktopObservation) =>
+    ipcRenderer.invoke('provider:gemini', { prompt, observation }) as Promise<Plan>,
   onSessionCommand: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, command: 'toggle' | 'stop') =>
       callback(command);

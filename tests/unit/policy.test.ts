@@ -8,10 +8,14 @@ import {
 import { getScriptedPlan } from '../../src/shared/scriptedProvider';
 
 describe('policy', () => {
-  it('requires approval for send and high risk', () => {
+  it('requires approval for send, delete, and high risk', () => {
     expect(requiresApproval({ id: '1', kind: 'send', label: 'Send' })).toBe(true);
-    expect(requiresApproval({ id: '2', kind: 'type', label: 'Type', risk: 'high' })).toBe(true);
-    expect(requiresApproval({ id: '3', kind: 'type', label: 'Type', risk: 'low' })).toBe(false);
+    expect(requiresApproval({ id: '2', kind: 'delete', label: 'Delete' })).toBe(true);
+    expect(requiresApproval({ id: '3', kind: 'type', label: 'Type', risk: 'high' })).toBe(true);
+    expect(requiresApproval({ id: '4', kind: 'type', label: 'Type', risk: 'low' })).toBe(false);
+    expect(requiresApproval({ id: '5', kind: 'click', label: 'Click', requiresApproval: true })).toBe(
+      true
+    );
   });
 
   it('maps modes to execute, dry-run, and skip', () => {

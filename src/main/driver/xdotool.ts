@@ -5,6 +5,11 @@ import type { ComputerDriver } from './types';
 
 const execFileAsync = promisify(execFile);
 
+export async function runXdotool(args: string[], timeout = 3000): Promise<string> {
+  const { stdout } = await execFileAsync('xdotool', args, { timeout });
+  return String(stdout);
+}
+
 const BUTTONS: Record<'left' | 'right' | 'middle', string> = {
   left: '1',
   right: '3',

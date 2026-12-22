@@ -5,20 +5,37 @@ import {
   modeLabel,
   requiresApproval
 } from '../../shared/policy';
-import { getScriptedPlan, SCENARIOS, type ScenarioId } from '../../shared/scriptedProvider';
+import {
+  getScriptedPlan,
+  getScriptedPlanForRequest,
+  type ScenarioId
+} from '../../shared/scriptedProvider';
 import {
   createInitialSession,
   isBusy,
   planNeedsApproval,
   sessionReducer
 } from '../../shared/stateMachine';
+import {
+  describeAction,
+  describeTarget,
+  describeVerification,
+  isScratchTarget,
+  roleLabel,
+  sourceLabel,
+  truncate
+} from '../../shared/targets';
 import type {
+  ActionResult,
   CaptureFrame,
+  DesktopObservation,
   LogEntry,
   OverlayState,
   Plan,
   PlanStep,
   ProviderId,
+  Rect,
+  ResolvedTarget,
   SessionMode,
   Settings
 } from '../../shared/types';
@@ -35,7 +52,8 @@ function wait(ms: number): Promise<void> {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim();
 }
 
 function newId(): string {
@@ -52,14 +70,42 @@ function logTime(): string {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function overlayLabelFor(step: PlanStep): string {
-  if (step.kind === 'highlight') return step.label;
-  return `Lumen · ${step.label}`;
+function centerScreenRect(): Rect {
+  const width = Math.max(200, Math.round(window.innerWidth * 0.4));
+  const height = Math.max(80, Math.round(window.innerHeight * 0.2));
+  const chromeHeight = Math.max(0, window.outerHeight - window.innerHeight);
+  const x = Math.round(window.screenX + (window.innerWidth - width) / 2);
+  const y = Math.round(window.screenY + chromeHeight + (window.innerHeight - height) / 2);
+  return { x, y, width, height };
+}
+
+function observationSummary(observation: DesktopObservation): string {
+  let accessibilityCount = 0;
+  let ocrCount = 0;
+  for (const target of observation.targets) {
+    if (target.source === 'accessibility') accessibilityCount += 1;
+    else ocrCount += 1;
+  }
+  const active = observation.activeWindow
+    ? `${observation.activeWindow.title} (${observation.activeWindow.app})`
+    : 'no active window';
+  return `Observed ${truncate(active, 80)}: ${accessibilityCount} accessibility + ${ocrCount} OCR targets; accessibility ${observation.accessibility}, OCR ${observation.ocr}.`;
+}
+
+function observationNoticeIsWarning(observation: DesktopObservation): boolean {
+  if (observation.accessibility === 'unavailable' || observation.ocr === 'unavailable') return true;
+  return /fail|unavailable|not installed/i.test(observation.notice ?? '');
+}
+
+function overlayLabelFor(step: PlanStep, target: ResolvedTarget | null): string {
+  const base = step.kind === 'highlight' ? step.label : `Lumen · ${step.label}`;
+  const withTarget = target ? `${base} → ${target.label}` : base;
+  return truncate(withTarget, 200);
 }
 
 export default function App() {
   const [session, dispatch] = useReducer(sessionReducer, createInitialSession('read-only'));
-  const [provider, setProvider] = useState<ProviderId>('scripted');
+  const [provider, setProvider] = useState<ProviderId>('gemini');
   const [driverSetting, setDriverSetting] = useState<Settings['driver']>('auto');
   const [apiKey, setApiKey] = useState('');
   const [overlayEnabled, setOverlayEnabled] = useState(true);
@@ -70,16 +116,19 @@ export default function App() {
   const [captureOn, setCaptureOn] = useState(false);
   const [overlayOn, setOverlayOn] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [request, setRequest] = useState('Change the chart to a bar chart and move the legend below it.');
+  const [request, setRequest] = useState('');
   const [scratch, setScratch] = useState('');
   const [voiceListening, setVoiceListening] = useState(false);
   const [running, setRunning] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [observation, setObservation] = useState<DesktopObservation | null>(null);
+  const [stepResults, setStepResults] = useState<Record<string, ActionResult>>({});
+  const [approvalTarget, setApprovalTarget] = useState<ResolvedTarget | null>(null);
 
   const scratchRef = useRef<HTMLTextAreaElement | null>(null);
+  const scratchValueRef = useRef('');
   const stoppedRef = useRef(false);
   const runLock = useRef(false);
-  const startSessionRef = useRef<() => void>(() => undefined);
   const stopSessionRef = useRef<() => void>(() => undefined);
   const toggleSessionRef = useRef<() => void>(() => undefined);
 
@@ -87,7 +136,32 @@ export default function App() {
     setLogs((previous) => [
       { id: newId(), time: logTime(), level, message },
       ...previous
-    ].slice(0, 120));
+    ].slice(0, 160));
+  };
+
+  const updateScratch = (value: string): void => {
+    scratchValueRef.current = value;
+    setScratch(value);
+  };
+
+  const appendScratch = (text: string): void => {
+    const next = scratchValueRef.current ? `${scratchValueRef.current} ${text}` : text;
+    scratchValueRef.current = next;
+    setScratch(next);
+  };
+
+  const currentScratchValue = (): string =>
+    scratchValueRef.current || scratchRef.current?.value || '';
+
+  const waitForScratchText = async (expected: string, timeoutMs: number): Promise<boolean> => {
+    const want = expected.trim();
+    if (!want) return true;
+    const deadline = Date.now() + Math.min(5000, Math.max(400, timeoutMs));
+    for (;;) {
+      if (currentScratchValue().includes(want)) return true;
+      if (Date.now() >= deadline) return false;
+      await wait(100);
+    }
   };
 
   const showOverlay = async (state: OverlayState): Promise<void> => {
@@ -119,63 +193,120 @@ export default function App() {
     }
   };
 
-  const handleStep = async (step: PlanStep, modeOverride?: SessionMode): Promise<void> => {
+  const failStep = (message: string): false => {
+    addLog('error', message);
+    dispatch({ type: 'ERROR', message });
+    return false;
+  };
+
+  const executeDriveStep = async (step: PlanStep): Promise<ActionResult> => {
+    let result = await window.lumen.executeAction(step);
+    if (result.ok && step.kind === 'type' && isScratchTarget(step.target)) {
+      const expected = step.text ?? '';
+      if (result.driver === 'fixture') {
+        appendScratch(expected);
+        addLog('info', 'Fixture driver simulated typing in the scratch field.');
+      }
+      const verification = step.verification;
+      if (
+        verification?.kind === 'targetText' &&
+        isScratchTarget(verification.target ?? step.target)
+      ) {
+        const expectedText = (verification.text ?? expected).trim();
+        const verified = await waitForScratchText(
+          expectedText,
+          verification.timeoutMs ?? 2000
+        );
+        const baseDetail = result.detail
+          .replace(/\s*Verification runs in the scratch field\.?$/i, '')
+          .replace(/\.$/, '');
+        result = {
+          ...result,
+          verified,
+          detail: `${baseDetail}. ${verified ? 'Verified' : 'Not verified'}: scratch field ${
+            verified ? 'shows' : 'did not show'
+          } "${truncate(expectedText, 48)}".`
+        };
+      }
+    }
+    return result;
+  };
+
+  const handleStep = async (step: PlanStep, effectiveMode: SessionMode): Promise<boolean> => {
     if (step.kind === 'highlight') {
       if (!overlayEnabled) {
         addLog('info', 'Overlay is disabled in settings; highlight skipped.');
-        return;
+        return true;
       }
-      const rect = {
-        x: Math.round(window.screen.width * 0.3),
-        y: Math.round(window.screen.height * 0.28),
-        width: Math.round(window.screen.width * 0.4),
-        height: Math.round(window.screen.height * 0.2)
-      };
-      await showOverlay({ visible: true, rect, label: overlayLabelFor(step) });
-      addLog('info', 'Overlay highlight shown.');
+      let target: ResolvedTarget | null = null;
+      if (step.target) {
+        try {
+          target = await window.lumen.resolveTarget(step.target);
+        } catch (error) {
+          addLog('warn', `Could not resolve the highlight target: ${errorMessage(error)}`);
+        }
+        if (!target) {
+          addLog(
+            'warn',
+            `Highlight target ${describeTarget(step.target)} was not found; highlighting the screen center.`
+          );
+        }
+      }
+      const rect = target ? target.bounds : centerScreenRect();
+      await showOverlay({ visible: true, rect, label: overlayLabelFor(step, target) });
+      addLog(
+        'info',
+        target
+          ? `Highlighting "${truncate(target.label, 80)}" (${roleLabel(target.role)}, ${sourceLabel(target.source)}).`
+          : 'Highlight shown at the screen center.'
+      );
       await wait(1400);
       await hideOverlay();
-      addLog('info', 'Highlight cleared.');
-      return;
+      if (!stoppedRef.current) addLog('info', 'Highlight cleared.');
+      return true;
     }
 
-    if (step.kind === 'type') {
-      const effectiveMode = modeOverride ?? session.mode;
-      const decision = modeDecision(effectiveMode);
-      if (decision === 'skip') {
-        addLog('info', 'Read-only: skipped the typing action. Switch to Drive to type.');
-        return;
-      }
-      if (decision === 'dry-run') {
-        addLog('info', `Dry run: would type "${step.text ?? ''}" into ${step.target ?? 'the focused app'}.`);
-        return;
-      }
-      addLog('info', `Driver: type "${step.text ?? ''}"`);
-      try {
-        const result = await window.lumen.driverRun({
-          type: 'type',
-          text: step.text ?? '',
-          focusScratch: step.target === 'scratch'
-        });
-        addLog(result.ok ? 'info' : 'error', result.detail);
-        if (result.ok && result.driver === 'fixture' && step.target === 'scratch') {
-          const text = step.text ?? '';
-          setScratch((previous) => (previous ? `${previous} ${text}` : text));
-          addLog('info', 'Fixture driver simulated typing in the scratch field.');
+    const decision = modeDecision(effectiveMode);
+    if (decision === 'skip') {
+      addLog(
+        'info',
+        `Read-only: skipped ${step.kind} step "${truncate(step.label, 80)}". Switch to Drive to execute it.`
+      );
+      return true;
+    }
+    if (decision === 'dry-run') {
+      let targetInfo = '';
+      if (step.target) {
+        try {
+          const resolved = await window.lumen.resolveTarget(step.target);
+          targetInfo = resolved
+            ? ` — resolves to "${truncate(resolved.label, 80)}" (${roleLabel(resolved.role)}, ${sourceLabel(
+                resolved.source
+              )} · ${Math.round(resolved.confidence * 100)}%)`
+            : ' — target not currently found';
+        } catch (error) {
+          targetInfo = ` — target check failed (${truncate(errorMessage(error), 80)})`;
         }
-      } catch (error) {
-        addLog('error', `Driver error: ${errorMessage(error)}`);
       }
-      return;
+      addLog('info', `Dry run: would ${describeAction(step)}${targetInfo}. No action sent.`);
+      return true;
     }
 
-    if (step.kind === 'send') {
-      addLog('info', `Approved mock send to ${step.target ?? 'the target'} — nothing left the app.`);
-      await wait(500);
-      return;
+    let result: ActionResult;
+    try {
+      result = await executeDriveStep(step);
+    } catch (error) {
+      return failStep(`Action error for "${step.label}": ${errorMessage(error)}`);
     }
-
-    await wait(500);
+    setStepResults((previous) => ({ ...previous, [step.id]: result }));
+    if (!result.ok) {
+      return failStep(`Step failed: ${step.label}: ${result.detail}`);
+    }
+    if (!result.verified) {
+      return failStep(`Verification failed for "${step.label}": ${result.detail}`);
+    }
+    addLog('info', result.detail);
+    return true;
   };
 
   const executeSteps = async (
@@ -183,90 +314,116 @@ export default function App() {
     startIndex: number,
     modeOverride?: SessionMode
   ): Promise<void> => {
+    const effectiveMode = modeOverride ?? session.mode;
     for (let index = startIndex; index < plan.steps.length; index += 1) {
       if (stoppedRef.current) return;
       const step = plan.steps[index];
       addLog('info', `Step ${index + 1}/${plan.steps.length}: ${step.label}`);
-      await wait(200);
+      if (step.target) {
+        addLog(
+          'info',
+          `Target: ${describeTarget(step.target)}${
+            step.verification ? ` · verify: ${describeVerification(step.verification)}` : ''
+          }.`
+        );
+      } else if (step.verification) {
+        addLog('info', `Verify: ${describeVerification(step.verification)}.`);
+      }
+      await wait(120);
       if (stoppedRef.current) return;
-      await handleStep(step, modeOverride);
-      if (stoppedRef.current) return;
+      const ok = await handleStep(step, effectiveMode);
+      if (!ok || stoppedRef.current) return;
       dispatch({ type: 'STEP_COMPLETE' });
-      await wait(220);
+      await wait(140);
     }
     if (stoppedRef.current) return;
     dispatch({ type: 'VERIFY_COMPLETE' });
-    addLog('info', 'Session complete — plan verified (mock).');
+    if (effectiveMode === 'drive') {
+      addLog('info', 'Session complete — actions executed.');
+    } else if (effectiveMode === 'dry-run') {
+      addLog('info', 'Dry run complete — no actions were executed.');
+    } else {
+      addLog('info', 'Read-only session complete — no actions were executed.');
+    }
     await hideOverlay();
   };
 
   const stopSession = (): void => {
+    if (session.status === 'idle' && !running) return;
     stoppedRef.current = true;
     dispatch({ type: 'STOP' });
     void hideOverlay();
     addLog('info', 'Stopped by user. Driver actions are halted.');
   };
 
-  const startSession = async (): Promise<void> => {
+  interface RunOptions {
+    promptOverride?: string;
+    scenario?: ScenarioId;
+    modeOverride?: SessionMode;
+  }
+
+  const runFlow = async (options: RunOptions = {}): Promise<void> => {
     if (runLock.current) return;
-    if (!['idle', 'done', 'stopped', 'error'].includes(session.status)) return;
+    if (!['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status)) return;
+    const promptText = (options.promptOverride ?? request).trim();
+    if (provider === 'gemini' && !promptText) {
+      const message = 'Enter a request before planning the desktop session.';
+      addLog('error', message);
+      dispatch({ type: 'START_LISTENING' });
+      dispatch({ type: 'ERROR', message });
+      return;
+    }
     runLock.current = true;
     setRunning(true);
     stoppedRef.current = false;
     setElapsed(0);
+    setStepResults({});
+    setApprovalTarget(null);
+    setObservation(null);
     try {
-      await ensureCapture();
       dispatch({ type: 'START_LISTENING' });
-      addLog('info', 'Listening for a request. Choose a scenario or plan the request.');
-    } finally {
-      runLock.current = false;
-      setRunning(false);
-    }
-  };
-
-  const toggleSession = (): void => {
-    if (running || ['listening', 'planning', 'awaiting_approval', 'executing', 'verifying'].includes(session.status)) {
-      stopSession();
-    } else {
-      void startSession();
-    }
-  };
-
-  const runScenario = async (
-    scenario: ScenarioId,
-    modeOverride?: SessionMode,
-    promptOverride?: string
-  ): Promise<void> => {
-    if (runLock.current) return;
-    if (!['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status)) return;
-    runLock.current = true;
-    setRunning(true);
-    stoppedRef.current = false;
-    try {
-      if (session.status !== 'listening') dispatch({ type: 'START_LISTENING' });
-      setElapsed(0);
+      addLog('info', 'Session started. Observing the desktop (accessibility first, OCR fallback)…');
       await ensureCapture();
-      const meta = SCENARIOS.find((item) => item.id === scenario);
-      addLog('info', `Scenario: ${meta?.label ?? scenario}`);
+      if (stoppedRef.current) return;
+      const observed = await window.lumen.observe();
+      if (stoppedRef.current) return;
+      setObservation(observed);
+      addLog('info', observationSummary(observed));
+      if (observed.notice) {
+        addLog(
+          observationNoticeIsWarning(observed) ? 'warn' : 'info',
+          `Observation note: ${observed.notice}`
+        );
+      }
+      dispatch({ type: 'START_PLANNING' });
       let plan: Plan;
       if (provider === 'gemini') {
-        const prompt = promptOverride ?? SCENARIO_REQUESTS[scenario];
-        setRequest(prompt);
-        addLog('info', 'Requesting a text plan from Gemini 4 Neon...');
-        plan = await window.lumen.planWithGemini(prompt);
+        addLog('info', 'Planning with Gemini 4 Neon (text-only)…');
+        plan = await window.lumen.planWithGemini(promptText, observed);
       } else {
-        plan = getScriptedPlan(scenario);
+        addLog(
+          'info',
+          options.scenario
+            ? `Scripted plan: ${options.scenario}.`
+            : 'Scripted plan for the request.'
+        );
+        plan = options.scenario
+          ? getScriptedPlan(options.scenario)
+          : getScriptedPlanForRequest(promptText);
       }
-      await wait(100);
-      stoppedRef.current = false;
+      if (stoppedRef.current) return;
       dispatch({ type: 'PLAN_RECEIVED', plan });
       addLog('info', `Plan: ${plan.title}`);
       plan.warnings.forEach((warning) => addLog('warn', warning));
-      if (planNeedsApproval(plan)) {
-        addLog('warn', 'Approval required before execution.');
+      if (planNeedsApproval(plan) && (options.modeOverride ?? session.mode) === 'drive') {
+        const gate = plan.steps.find((step) => requiresApproval(step));
+        addLog(
+          'warn',
+          `Approval required before executing: ${gate?.label ?? 'approval step'}.`
+        );
         return;
       }
-      await executeSteps(plan, 0, modeOverride);
+      await executeSteps(plan, 0, options.modeOverride);
     } catch (error) {
       const message = errorMessage(error);
       addLog('error', message);
@@ -277,36 +434,35 @@ export default function App() {
     }
   };
 
-  const runTypeDemo = async (): Promise<void> => {
-    if (runLock.current) return;
-    if (!['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status)) return;
-    dispatch({ type: 'SET_MODE', mode: 'drive' });
-    addLog('info', 'Drive mode selected for the Type a note demo.');
-    await runScenario('type-note', 'drive');
+  const runPlan = async (): Promise<void> => {
+    await runFlow();
   };
 
-  const runCustomPlan = async (): Promise<void> => {
+  const runScenario = async (scenario: ScenarioId): Promise<void> => {
     if (runLock.current) return;
     if (!['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status)) return;
-    if (provider !== 'gemini') {
-      addLog('info', 'Scripted provider ignores free text; using the Show me plan.');
-      await runScenario('show-me');
-      return;
+    const prompt = SCENARIO_REQUESTS[scenario];
+    setRequest(prompt);
+    let modeOverride: SessionMode | undefined;
+    if (scenario === 'type-note' && session.mode !== 'drive') {
+      dispatch({ type: 'SET_MODE', mode: 'drive' });
+      addLog('info', 'Drive mode selected for the Type a note demo.');
+      modeOverride = 'drive';
     }
-    await runScenario('show-me', undefined, request);
+    await runFlow({ promptOverride: prompt, scenario, modeOverride });
   };
 
   const approvePlan = async (): Promise<void> => {
     const plan = session.plan;
     if (!plan || session.status !== 'awaiting_approval' || runLock.current) return;
-    const approvalIndex = plan.steps.findIndex(requiresApproval);
+    const gate = plan.steps.find((step) => requiresApproval(step));
     runLock.current = true;
     setRunning(true);
     stoppedRef.current = false;
     try {
       dispatch({ type: 'APPROVE' });
-      addLog('info', `Approved: ${plan.steps[Math.max(0, approvalIndex)]?.label ?? 'plan'}`);
-      await executeSteps(plan, Math.max(0, approvalIndex));
+      addLog('info', `Approved: ${gate?.label ?? 'plan'}`);
+      await executeSteps(plan, 0);
     } catch (error) {
       const message = errorMessage(error);
       addLog('error', message);
@@ -323,6 +479,17 @@ export default function App() {
     dispatch({ type: 'DENY' });
     void hideOverlay();
     addLog('info', 'Denied. No send or delete action ran.');
+  };
+
+  const toggleSession = (): void => {
+    if (
+      running ||
+      ['planning', 'awaiting_approval', 'executing', 'verifying'].includes(session.status)
+    ) {
+      stopSession();
+    } else {
+      void runPlan();
+    }
   };
 
   const startCapture = async (): Promise<void> => {
@@ -352,12 +519,11 @@ export default function App() {
     runLock.current = true;
     setRunning(true);
     try {
-      addLog('info', 'Driver smoke test: moving the cursor and typing into the scratch field...');
+      addLog('info', 'Driver smoke test: moving the cursor and typing into the scratch field…');
       const result = await window.lumen.driverSmoke();
       addLog(result.ok ? 'info' : 'error', result.detail);
       if (result.ok && result.driver === 'fixture') {
-        const text = 'Lumen driver test';
-        setScratch((previous) => (previous ? `${previous} ${text}` : text));
+        appendScratch('Lumen driver test');
         addLog('info', 'Fixture driver simulated the smoke test in the scratch field.');
       }
     } catch (error) {
@@ -370,15 +536,13 @@ export default function App() {
 
   const toggleOverlay = async (): Promise<void> => {
     const next = !overlayOn;
-    const rect = {
-      x: Math.round(window.screen.width * 0.3),
-      y: Math.round(window.screen.height * 0.28),
-      width: Math.round(window.screen.width * 0.4),
-      height: Math.round(window.screen.height * 0.2)
-    };
     await showOverlay(
       next
-        ? { visible: true, rect, label: 'Lumen is watching (click-through overlay)' }
+        ? {
+            visible: true,
+            rect: centerScreenRect(),
+            label: 'Lumen is watching (click-through overlay)'
+          }
         : { visible: false }
     );
     addLog('info', next ? 'Overlay shown.' : 'Overlay hidden.');
@@ -394,9 +558,17 @@ export default function App() {
       geminiApiKey: apiKey
     };
     try {
-      await window.lumen.saveSettings(next);
+      const saved = await window.lumen.saveSettings(next);
+      setProvider(saved.provider);
+      setDriverSetting(saved.driver);
+      setApiKey(saved.geminiApiKey);
+      setOverlayEnabled(saved.overlayEnabled);
+      setBudgetMinutes(saved.budgetMinutes);
       setSettingsLoaded(true);
-      addLog('info', `Settings saved. Provider: ${provider}; mode: ${session.mode}; driver: ${driverSetting}.`);
+      addLog(
+        'info',
+        `Settings saved. Provider: ${saved.provider}; mode: ${session.mode}; driver: ${saved.driver}.`
+      );
     } catch (error) {
       addLog('error', `Could not save settings: ${errorMessage(error)}`);
     }
@@ -411,10 +583,9 @@ export default function App() {
     setVoiceListening(false);
     const transcript = 'Summarize what is on screen and suggest the next click.';
     setRequest(transcript);
-    addLog('info', 'Voice placeholder: inserted a demo transcript. Real voice comes after the prototype.');
+    addLog('info', 'Voice placeholder: inserted a demo transcript.');
   };
 
-  startSessionRef.current = () => void startSession();
   stopSessionRef.current = stopSession;
   toggleSessionRef.current = toggleSession;
 
@@ -477,13 +648,66 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [running, session.status]);
 
-  const controlsBusy = running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
-  const canRun = !controlsBusy && ['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status);
-  const approvalStep =
-    session.plan?.steps.find((step) => requiresApproval(step) || step.requiresApproval) ?? null;
+  const approvalStep = session.plan?.steps.find((step) => requiresApproval(step)) ?? null;
+
+  useEffect(() => {
+    if (session.status !== 'awaiting_approval' || !approvalStep) {
+      setApprovalTarget(null);
+      return;
+    }
+    const targetSpec = approvalStep.target;
+    if (!targetSpec) {
+      setApprovalTarget(null);
+      return;
+    }
+    if (isScratchTarget(targetSpec)) {
+      setApprovalTarget(null);
+      return;
+    }
+    let alive = true;
+    setApprovalTarget(null);
+    void window.lumen
+      .resolveTarget(targetSpec)
+      .then((resolved) => {
+        if (alive) setApprovalTarget(resolved);
+      })
+      .catch(() => {
+        if (alive) setApprovalTarget(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [session.status, approvalStep?.id]);
+
+  const controlsBusy =
+    running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
+  const canRun =
+    !controlsBusy && ['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status);
+  const missingRequest = provider === 'gemini' && !request.trim();
   const budgetSeconds = budgetMinutes * 60;
   const budgetExceeded = elapsed >= budgetSeconds;
-  const busyLabel = running ? 'Working…' : session.status.replaceAll('_', ' ');
+  const busyLabel = running
+    ? session.status === 'listening'
+      ? 'observing…'
+      : session.status === 'planning'
+        ? 'planning…'
+        : session.status === 'executing'
+          ? 'executing…'
+          : session.status === 'verifying'
+            ? 'verifying…'
+            : 'working…'
+    : session.status.replaceAll('_', ' ');
+  const observationCounts = observation
+    ? observation.targets.reduce(
+        (counts, target) => {
+          if (target.source === 'accessibility') counts.accessibility += 1;
+          else counts.ocr += 1;
+          return counts;
+        },
+        { accessibility: 0, ocr: 0 }
+      )
+    : null;
+  const scriptedMode = provider === 'scripted';
 
   return (
     <div className="app">
@@ -492,14 +716,16 @@ export default function App() {
           <div className="brand-mark" aria-hidden="true">◉</div>
           <div>
             <div className="brand-name">Lumen</div>
-            <div className="brand-sub">Linux prototype · no OpenAI models</div>
+            <div className="brand-sub">Desktop control · semantic targeting · no OpenAI models</div>
           </div>
         </div>
         <div className="topbar-status">
           <span className={`status-dot status-${session.status}`} aria-hidden="true" />
           <span data-testid="status">{busyLabel}</span>
           <span className="pill">X11 / XWayland</span>
-          <span className="pill pill-safe">AppImage + deb</span>
+          <span className="pill pill-safe">
+            {provider === 'gemini' ? 'Gemini planner' : 'Scripted tests'}
+          </span>
         </div>
       </header>
 
@@ -507,26 +733,22 @@ export default function App() {
         <aside className="panel sidebar">
           <div className="panel-heading">
             <span>Session</span>
-            <span className="eyebrow">Prototype #1</span>
+            <span className="eyebrow">accessibility + OCR</span>
           </div>
 
           <div className="stack">
             <button
-              className="button primary"
-              data-testid="start-session"
-              onClick={() => void startSession()}
-              disabled={!['idle', 'done', 'stopped', 'error'].includes(session.status) || running}
-            >
-              Start listening
-            </button>
-            <button
               className="button"
               data-testid="stop-session"
               onClick={stopSession}
-              disabled={session.status === 'idle'}
+              disabled={session.status === 'idle' && !running}
             >
-              Stop
+              Stop session
             </button>
+            <small className="muted">
+              Stop, or press Esc twice, halts the session. Global shortcuts: toggle with
+              Ctrl/Cmd+Shift+Space, stop with Ctrl/Cmd+Shift+X.
+            </small>
           </div>
 
           <div className="divider" />
@@ -555,13 +777,13 @@ export default function App() {
               onChange={(event) => setProvider(event.target.value as ProviderId)}
               disabled={controlsBusy}
             >
-              <option value="scripted">Scripted mock (offline)</option>
-              <option value="gemini">Gemini 4 Neon (text-only)</option>
+              <option value="gemini">Gemini 4 Neon (live text planner)</option>
+              <option value="scripted">Scripted test mode (offline)</option>
             </select>
             <small>
               {provider === 'gemini'
-                ? 'Optional real adapter behind a flag; uses your Gemini key and sends only the prompt. No OpenAI models.'
-                : 'Deterministic demo plans; no API key or network required.'}
+                ? 'Sends the request and semantic observation to Gemini for a text-only plan. No OpenAI models.'
+                : 'Deterministic plans for tests and demos; no network or API key required.'}
             </small>
           </label>
 
@@ -573,12 +795,26 @@ export default function App() {
               onChange={(event) => setDriverSetting(event.target.value as Settings['driver'])}
               disabled={controlsBusy}
             >
-              <option value="auto">Auto (xdotool if available)</option>
+              <option value="auto">Auto (xdotool when available)</option>
               <option value="xdotool">xdotool</option>
-              <option value="fixture">Fixture (CI)</option>
+              <option value="fixture">Fixture (tests)</option>
             </select>
-            <small>X11/XWayland first. Driver smoke test moves the cursor and types into the scratch field.</small>
+            <small>
+              xdotool drives real X11 mouse and keyboard input. Fixture mode simulates actions for
+              CI.
+            </small>
           </label>
+          <button
+            className="button"
+            data-testid="driver-smoke"
+            onClick={() => void driverSmoke()}
+            disabled={running}
+          >
+            Driver smoke test
+          </button>
+          <small className="muted">
+            Moves the cursor and types into the scratch field to check the selected driver.
+          </small>
 
           <label className="checkbox-row">
             <input
@@ -608,7 +844,7 @@ export default function App() {
 
           <div className="panel-heading">
             <span>Capture</span>
-            <span className="eyebrow">Screen preview</span>
+            <span className="eyebrow">continuous preview</span>
           </div>
           <div className="stack">
             <button
@@ -619,12 +855,21 @@ export default function App() {
             >
               Start capture
             </button>
-            <button className="button" data-testid="stop-capture" onClick={() => void stopCapture()} disabled={!captureOn}>
+            <button
+              className="button"
+              data-testid="stop-capture"
+              onClick={() => void stopCapture()}
+              disabled={!captureOn}
+            >
               Stop capture
             </button>
           </div>
           <div className="meta-line" data-testid="capture-status">
-            {captureOn && captureFrame ? `${captureFrame.sourceName} · ${captureFrame.width}×${captureFrame.height}` : 'No capture yet'}
+            {captureFrame
+              ? `${captureFrame.sourceName} · ${captureFrame.width}×${captureFrame.height}`
+              : captureOn
+                ? 'Waiting for the first frame…'
+                : 'No capture yet'}
           </div>
           <div className="meta-line">
             <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span>
@@ -637,33 +882,48 @@ export default function App() {
               <div className="empty-frame">Start capture to see the desktop preview.</div>
             )}
           </div>
+          <small className="muted">
+            Live preview refreshes continuously without writing raw frames to disk.
+          </small>
         </aside>
 
         <section className="panel main-panel">
           <div className="panel-heading">
             <span>Ask Lumen</span>
-            <span className="eyebrow">mock plan → local actions</span>
+            <span className="eyebrow">observe → plan → resolve → verify</span>
           </div>
 
           <label className="field">
-            <span>What should Lumen do?</span>
+            <span>What should Lumen do on your desktop?</span>
             <textarea
               data-testid="request-input"
               value={request}
               onChange={(event) => setRequest(event.target.value)}
               rows={3}
-              placeholder="Describe a desktop task…"
+              placeholder='e.g. Click OK, or type "hello" into the scratch field'
+              disabled={running}
             />
+            <small>
+              {provider === 'gemini'
+                ? 'Lumen observes the visible desktop, asks Gemini for a semantic plan, then executes and verifies each step.'
+                : 'Scripted test mode uses deterministic plans for the request.'}
+            </small>
+            {provider === 'gemini' && !apiKey ? (
+              <small>
+                Gemini uses the key saved in Settings (or a GEMINI_API_KEY environment variable).
+              </small>
+            ) : null}
+            {missingRequest ? <small>Enter a request to enable Plan &amp; run.</small> : null}
           </label>
 
           <div className="row wrap">
             <button
               className="button primary"
-              data-testid="plan-request"
-              onClick={() => void runCustomPlan()}
-              disabled={!canRun}
+              data-testid="plan-run"
+              onClick={() => void runPlan()}
+              disabled={!canRun || missingRequest}
             >
-              Plan request
+              Plan &amp; run
             </button>
             <button
               className="button voice"
@@ -683,54 +943,80 @@ export default function App() {
             </button>
           </div>
 
-          <div className="divider" />
+          {observation && observationCounts ? (
+            <div className="observation-card" data-testid="observation">
+              <div className="cap-row">
+                <span className="eyebrow">Last observation</span>
+                <span
+                  className={`chip ${
+                    observation.accessibility === 'ready' ? 'chip-ok' : 'chip-warn'
+                  }`}
+                >
+                  Accessibility: {observation.accessibility}
+                </span>
+                <span className={`chip ${observation.ocr === 'ready' ? 'chip-ok' : 'chip-warn'}`}>
+                  OCR: {observation.ocr}
+                </span>
+              </div>
+              <div className="meta-line">
+                Active window:{' '}
+                {observation.activeWindow
+                  ? `${truncate(observation.activeWindow.title, 80)} · ${observation.activeWindow.app}`
+                  : 'none detected'}
+              </div>
+              <div className="meta-line">
+                {observationCounts.accessibility} accessibility targets · {observationCounts.ocr}{' '}
+                OCR targets · {observation.targets.length} total
+              </div>
+              {observation.notice ? (
+                <div className="step-target">{observation.notice}</div>
+              ) : null}
+            </div>
+          ) : null}
 
-          <div className="panel-heading">
-            <span>Working demo scenarios</span>
-            <span className="eyebrow">scripted provider</span>
-          </div>
-          <div className="row wrap">
-            <button
-              className="button"
-              data-testid="show-me"
-              onClick={() => void runScenario('show-me')}
-              disabled={!canRun}
-            >
-              Show me
-            </button>
-            <button
-              className="button"
-              data-testid="type-note"
-              onClick={() => void runTypeDemo()}
-              disabled={!canRun}
-            >
-              Type a note
-            </button>
-            <button
-              className="button"
-              data-testid="approval-demo"
-              onClick={() => void runScenario('approval')}
-              disabled={!canRun}
-            >
-              Approval demo
-            </button>
-            <button
-              className="button"
-              data-testid="prompt-injection-demo"
-              onClick={() => void runScenario('prompt-injection')}
-              disabled={!canRun}
-            >
-              Prompt-injection demo
-            </button>
-            <button
-              className="button"
-              data-testid="driver-smoke"
-              onClick={() => void driverSmoke()}
-              disabled={running}
-            >
-              Driver smoke test
-            </button>
-          </div>
+          {scriptedMode ? (
+            <>
+              <div className="divider" />
+              <div className="panel-heading">
+                <span>Scripted test scenarios</span>
+                <span className="eyebrow">offline provider</span>
+              </div>
+              <div className="row wrap">
+                <button
+                  className="button"
+                  data-testid="show-me"
+                  onClick={() => void runScenario('show-me')}
+                  disabled={!canRun}
+                >
+                  Show me
+                </button>
+                <button
+                  className="button"
+                  data-testid="type-note"
+                  onClick={() => void runScenario('type-note')}
+                  disabled={!canRun}
+                >
+                  Type a note
+                </button>
+                <button
+                  className="button"
+                  data-testid="approval-demo"
+                  onClick={() => void runScenario('approval')}
+                  disabled={!canRun}
+                >
+                  Approval demo
+                </button>
+                <button
+                  className="button"
+                  data-testid="prompt-injection-demo"
+                  onClick={() => void runScenario('prompt-injection')}
+                  disabled={!canRun}
+                >
+                  Prompt-injection demo
+                </button>
+              </div>
+            </>
+          ) : null}
 
           <div className="divider" />
 
@@ -751,31 +1037,76 @@ export default function App() {
                 </div>
               )}
               <ol className="steps">
-                {session.plan.steps.map((step, index) => (
-                  <li key={step.id} className={index === session.stepIndex ? 'step active' : 'step'}>
-                    <div>
-                      <span className="step-kind">{step.kind}</span>
-                      <span>{step.label}</span>
-                    </div>
-                    {requiresApproval(step) ? <span className="badge">approval</span> : null}
-                  </li>
-                ))}
+                {session.plan.steps.map((step, index) => {
+                  const result = stepResults[step.id];
+                  return (
+                    <li
+                      key={step.id}
+                      className={
+                        index === session.stepIndex && isBusy(session.status)
+                          ? 'step active'
+                          : 'step'
+                      }
+                    >
+                      <div>
+                        <span className="step-kind">{step.kind}</span>
+                        <span>{step.label}</span>
+                        {requiresApproval(step) ? <span className="badge">approval</span> : null}
+                      </div>
+                      {step.target ? (
+                        <div className="step-target">Target: {describeTarget(step.target)}</div>
+                      ) : null}
+                      {step.verification ? (
+                        <div className="step-target">
+                          Verify: {describeVerification(step.verification)}
+                        </div>
+                      ) : null}
+                      {result ? (
+                        <div
+                          className={`step-result ${
+                            result.ok && result.verified ? 'step-result-ok' : 'step-result-bad'
+                          }`}
+                        >
+                          {result.ok && result.verified
+                            ? 'Verified'
+                            : result.ok
+                              ? 'Unverified'
+                              : 'Failed'}
+                          {result.source ? ` · ${sourceLabel(result.source)}` : ''} — {result.detail}
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ol>
             </article>
           ) : (
             <div className="empty-plan">
               <p>No plan yet.</p>
-              <p className="muted">Run a demo scenario or plan the request. Lumen shows the plan before anything executes.</p>
+              <p className="muted">
+                Describe a task and press Plan &amp; run. Lumen observes first, shows the plan, and
+                pauses on send/delete steps for approval in Drive mode.
+              </p>
             </div>
           )}
 
-          {session.error ? <div className="error" data-testid="error">{session.error}</div> : null}
+          {session.error ? (
+            <div className="error" data-testid="error">
+              <div>{session.error}</div>
+              <div className="error-hint">
+                Check the action log, adjust the request or settings, then press Plan &amp; run to
+                try again.
+              </div>
+            </div>
+          ) : null}
 
           <div className="divider" />
 
           <div className="panel-heading">
             <span>Action log</span>
-            <span className="eyebrow" data-testid="overlay-status">{overlayOn ? 'overlay on' : 'overlay off'}</span>
+            <span className="eyebrow" data-testid="overlay-status">
+              {overlayOn ? 'overlay on' : 'overlay off'}
+            </span>
           </div>
           <div className="log-list" data-testid="action-log" role="log" aria-live="polite">
             {logs.length === 0 ? (
@@ -800,28 +1131,32 @@ export default function App() {
           <div className="meter">
             <div className="meter-top">
               <span>Session time</span>
-              <span data-testid="session-timer">{formatClock(elapsed)} / {formatClock(budgetSeconds)}</span>
+              <span data-testid="session-timer">
+                {formatClock(elapsed)} / {formatClock(budgetSeconds)}
+              </span>
             </div>
             <div className="meter-bar">
               <div
                 className={`meter-fill ${budgetExceeded ? 'meter-over' : ''}`}
-                style={{ width: `${Math.min(100, Math.round((elapsed / budgetSeconds) * 100))}%` }}
+                style={{ width: `${Math.min(100, Math.round((elapsed / Math.max(1, budgetSeconds)) * 100))}%` }}
               />
             </div>
             <small className={budgetExceeded ? 'danger' : 'muted'}>
-              {budgetExceeded ? 'Mock budget reached — stop or reset.' : 'Mock budget only; no API credits are being spent.'}
+              {budgetExceeded
+                ? 'Mock budget reached — stop, reset, or continue at your own pace.'
+                : 'Local timer only; Lumen does not enforce a hard stop on the budget.'}
             </small>
           </div>
 
           <label className="field">
-            <span>Scratch field (driver test target)</span>
+            <span>Scratch field (safe typing target)</span>
             <textarea
               ref={scratchRef}
               data-testid="scratch"
               value={scratch}
-              onChange={(event) => setScratch(event.target.value)}
+              onChange={(event) => updateScratch(event.target.value)}
               rows={4}
-              placeholder="The xdotool smoke test types here."
+              placeholder="The driver smoke test and scripted note type here."
             />
           </label>
 
@@ -832,13 +1167,13 @@ export default function App() {
             <span className="eyebrow">{settingsLoaded ? 'loaded' : 'loading'}</span>
           </div>
           <label className="field">
-            <span>Gemini API key (optional)</span>
+            <span>Gemini API key</span>
             <input
               type="password"
               data-testid="gemini-key"
               value={apiKey}
               onChange={(event) => setApiKey(event.target.value)}
-              placeholder="Only needed when Provider is Gemini"
+              placeholder="Only needed for the Gemini planner"
               autoComplete="off"
               spellCheck={false}
             />
@@ -846,8 +1181,9 @@ export default function App() {
           </label>
 
           <div className="safety-note">
-            <strong>Prototype boundary.</strong> No raw frames are written to disk. Screen capture may show sensitive
-            content; keep password managers closed. Approvals pause send/delete actions. Stop or Esc twice halts a session.
+            <strong>Prototype boundary.</strong> No raw frames are written to disk. Screen capture
+            may show sensitive content; keep password managers closed. Send/delete steps pause for
+            approval in Drive mode. Stop or Esc twice halts a session.
           </div>
 
           <div className="shortcut-note">
@@ -857,7 +1193,7 @@ export default function App() {
           </div>
 
           <div className="footer-note">
-            Linux x64 · Electron · X11/XWayland · This is a working prototype, not the final polished rewrite.
+            Linux x64 · Electron · X11/XWayland · AT-SPI + OCR · action verification
           </div>
         </aside>
       </main>
@@ -868,8 +1204,44 @@ export default function App() {
             <div className="eyebrow">Approval required</div>
             <h2>{approvalStep.label}</h2>
             <p className="muted">
-              Target: <strong>{approvalStep.target ?? '—'}</strong> · Risk: <strong>{approvalStep.risk ?? 'medium'}</strong>
+              Action: <strong>{approvalStep.kind}</strong> · Risk:{' '}
+              <strong>{approvalStep.risk ?? 'medium'}</strong> · Mode:{' '}
+              <strong>{modeLabel(session.mode)}</strong>
             </p>
+            <div className="approval-target" data-testid="approval-target">
+              {approvalStep.target ? (
+                <>
+                  <div>
+                    <strong>Requested target:</strong> {describeTarget(approvalStep.target)}
+                  </div>
+                  <div>
+                    <strong>Resolved target:</strong>{' '}
+                    {approvalTarget
+                      ? `${truncate(approvalTarget.label, 80)} (${roleLabel(approvalTarget.role)}, ${sourceLabel(
+                          approvalTarget.source
+                        )} · ${Math.round(approvalTarget.confidence * 100)}%) at ${
+                          approvalTarget.bounds.x
+                        },${approvalTarget.bounds.y} ${approvalTarget.bounds.width}×${
+                          approvalTarget.bounds.height
+                        }`
+                      : isScratchTarget(approvalStep.target)
+                        ? 'Lumen scratch field (focused when approved)'
+                        : 'not resolved yet — Lumen tries again when you approve'}
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <strong>Target:</strong> none — Lumen will press{' '}
+                  <kbd>{approvalStep.kind === 'delete' ? 'Delete' : 'Return'}</kbd> in the focused
+                  app.
+                </div>
+              )}
+              {approvalStep.verification ? (
+                <div>
+                  <strong>Verification:</strong> {describeVerification(approvalStep.verification)}
+                </div>
+              ) : null}
+            </div>
             {session.plan.warnings.length > 0 && (
               <div className="warning">
                 {session.plan.warnings.map((warning) => (
@@ -877,7 +1249,10 @@ export default function App() {
                 ))}
               </div>
             )}
-            <p>Nothing leaves the app until you approve. This is a mock send in the prototype.</p>
+            <p>
+              Nothing runs until you approve. Lumen resolves the step again if needed, executes it,
+              then verifies the result. This is a real input action in Drive mode.
+            </p>
             <div className="modal-actions">
               <button className="button" data-testid="deny" onClick={denyPlan}>
                 Deny

@@ -5,24 +5,30 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 ## What the prototype proves
 
 - [x] Electron app runs on Linux x64 X11/XWayland with `--ozone-platform=x11`.
-- [x] `desktopCapturer` screen preview, with fixture fallback for CI/headless.
+- [x] Continuous `desktopCapturer` screen preview (~2 FPS JPEG), with fixture fallback for CI/headless.
+- [x] Semantic observation: active window via `xdotool`, accessibility targets via AT-SPI over D-Bus, and OCR fallback via `tesseract` TSV parsing.
+- [x] Accessibility-first target resolution with OCR fallback, semantic roles/labels, and visible-target filtering.
 - [x] Transparent click-through overlay with highlight rectangle and status pill.
-- [x] Real `xdotool` mouse move and typing into the focused scratch field.
-- [x] Scripted AI plans: Show me, Type a note, Approval demo, Prompt-injection demo.
-- [x] Read-only/dry-run/drive policy; approval modal; prompt-injection warning; mock budget meter.
+- [x] Real `xdotool` clicks, typing, keys, and scrolling; fixture driver for deterministic tests.
+- [x] Post-action verification: screen change, screen text, target text, and window title; failures stop the session.
+- [x] Pause for approval on send/delete in Drive mode; read-only and dry-run skip real input.
+- [x] Live text-only Gemini planner as the default provider; no OpenAI model or key.
+- [x] Scripted provider retained for tests (`LUMEN_PROVIDER=scripted`): Show me, Type a note, Approval demo, Prompt-injection demo.
+- [x] Special Scratch field target: focus Lumen, type with `xdotool`, verify the DOM value.
+- [x] Clear session, approval, and error states; action log with target source and verification evidence.
 - [x] Stop button, Esc-twice stop (window focused), global shortcut path.
-- [x] Playwright Electron e2e under Xvfb and GitHub Actions CI.
+- [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (OCR targeting of `xmessage` + `xdotool` clicks/typing + approval + scratch DOM verification).
 - [x] GitHub Actions Linux x64 AppImage and `.deb` artifacts with checksums.
-- [x] Optional Gemini 4 Neon text planner behind a flag; no OpenAI model or key.
 
 ## CI acceptance
 
 `.github/workflows/ci.yml` must pass:
 
 - `pnpm typecheck`
-- `pnpm test` (Vitest unit tests)
+- `pnpm test` (Vitest unit tests, including resolver and OCR TSV parsing)
 - `pnpm build`
-- `xvfb-run -a pnpm test:e2e` (Playwright Electron, fixture capture/driver)
+- `xvfb-run -a pnpm test:e2e` (Playwright Electron, fixture capture/driver, scripted provider)
+- Real X11 e2e under Xvfb (1920×1080) + openbox + `dbus-run-session`, with `tesseract-ocr`, `xmessage` (`x11-utils`), `at-spi2-core`, and `xdotool`
 
 `.github/workflows/release.yml` must upload:
 
@@ -34,36 +40,35 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 
 Use a test account and a non-production machine. Keep password managers closed.
 
-1. Download the AppImage and `.deb` from the workflow run.
-2. Install/run on an X11 or XWayland session. Confirm the window opens and the topbar says **X11 / XWayland**.
-3. Click **Start capture**. Confirm a real desktop preview appears and the capture status names the screen.
-4. Click **Show me**. Confirm the overlay status pill and highlight appear; confirm mouse clicks pass through the overlay.
-5. Select **Drive** (or click **Type a note**, which selects Drive for the demo). Confirm the scratch field receives `Hello from Lumen` through real `xdotool` typing.
-6. Click **Approval demo**. Confirm the approval modal; confirm nothing is logged as sent before Approve; click **Approve** and confirm the mock send log.
-7. Click **Prompt-injection demo**. Confirm the warning appears and **Deny** leaves the session stopped.
-8. Click **Driver smoke test**. Confirm the cursor moves and `Lumen driver test` appears in the scratch field.
-9. Press **Stop**, then start again and press **Esc twice** quickly. Confirm the session stops.
+1. Install runtime tools: `sudo apt install xdotool tesseract-ocr at-spi2-core`.
+2. Download the AppImage and `.deb` from the workflow run (or run from source).
+3. Install/run on an X11 or XWayland session. Confirm the window opens and the topbar says **X11 / XWayland**.
+4. Save a Gemini API key in Settings (or set `GEMINI_API_KEY`), choose **Drive**, and click **Start capture**. Confirm a live screen preview appears and updates.
+5. Ask `Click OK` against a visible button in another app and click **Plan & run**. Confirm Lumen shows the observation, plan, resolved target/source, executes the click, and reports verification.
+6. Ask `Click Send` against a visible Send button. Confirm the approval modal appears, shows the resolved target, and only clicks after **Approve**.
+7. Ask `Type "hello" into the scratch field`. Confirm the scratch field receives the typed text and the log reports the DOM verification.
+8. Ask `Click Delete` and confirm the approval gate and real click (or deny and confirm nothing ran).
+9. Press **Stop session**, then start another run and press **Esc** twice quickly. Confirm the session stops.
 10. Save settings, restart the app, and confirm provider/mode/driver settings reload.
-11. Optional: choose **Gemini 4 Neon**, paste a Gemini key, and click **Plan request**; confirm a text plan appears or a clear error is shown. No OpenAI key or model should be used.
+11. Switch the Provider to **Scripted test mode** and run the four scripted demos and the driver smoke test offline. Confirm no API key is needed.
+12. With no key configured, click **Plan & run** in Gemini mode and confirm the clear error state mentions the missing Gemini key.
 
 ## Known limitations to carry into Plan 2
 
 - Linux x64 only; X11/XWayland only; Wayland-native deferred.
-- Screen preview is ~1 FPS thumbnails, not a live 60 FPS stream.
-- No accessibility-tree/OCR semantic action layer; driver uses `xdotool`.
+- Preview is a continuous ~2 FPS JPEG thumbnail stream, not a 60 FPS video stream.
+- Accessibility depends on target apps exposing AT-SPI; OCR fallback is line-level, not a vision model.
+- Verification is bounded (screen diff, OCR, window title); invisible changes may report unverified.
+- Approval is a plan-level gate before execution; no per-step re-approval yet.
 - No real voice/microphone/STT/TTS; push-to-talk only inserts a demo transcript.
-- No real external send/delete; approval demo is a mock send.
-- `gemini-4-neon` text planner is an optional adapter; live Gemini Live audio/video is not implemented.
 - Unsigned installers, no auto-update, no enterprise SSO/DLP/audit export.
-- API key is stored in local `settings.json` (documented project limitation), not OS keychain yet.
+- API key is stored in local `settings.json` (documented limitation), not OS keychain yet.
 
 ## Handoff inputs for Plan 2 (polished rewrite)
 
 - Decide native Wayland support (PipeWire/portal + `ydotool`/`uinput`) and arm64/Windows/macOS builds.
-- Replace thumbnail capture with real live preview/video and high-FPS local capture.
-- Add accessibility-first semantic action layer with OCR/vision fallback and postcondition verification.
-- Add real Gemini Live or other non-OpenAI live provider; keep scripted provider for tests.
-- Add policy engine, per-app allowlists, DLP, retention/ZDR, audit export, SSO, signing, auto-update.
+- Upgrade preview to live video/high-FPS capture and add richer action verification.
+- Add per-step approvals, prompt-injection firewall, allowlists, audit/replay, retention/ZDR.
 - Add real voice with push-to-talk/local STT or provider voice.
 - Replace local settings API key with OS keychain storage.
 - Publish reproducible benchmark results and third-party verification.

@@ -11,7 +11,31 @@ export type SessionStatus =
   | 'stopped'
   | 'error';
 
-export type StepKind = 'highlight' | 'type' | 'send' | 'wait';
+export type SemanticRole =
+  | 'button'
+  | 'textField'
+  | 'link'
+  | 'menuItem'
+  | 'tab'
+  | 'checkbox'
+  | 'radio'
+  | 'listItem'
+  | 'comboBox'
+  | 'scrollBar'
+  | 'text'
+  | 'window'
+  | 'other';
+
+export type StepKind =
+  | 'highlight'
+  | 'click'
+  | 'type'
+  | 'key'
+  | 'scroll'
+  | 'send'
+  | 'delete'
+  | 'wait';
+
 export type RiskLevel = 'low' | 'medium' | 'high';
 
 export interface Rect {
@@ -21,14 +45,34 @@ export interface Rect {
   height: number;
 }
 
+export interface SemanticTarget {
+  role?: SemanticRole;
+  label?: string;
+  app?: string;
+  window?: string;
+  text?: string;
+  exact?: boolean;
+  index?: number;
+}
+
+export interface VerificationSpec {
+  kind: 'targetText' | 'screenText' | 'windowTitle' | 'changed';
+  text?: string;
+  target?: SemanticTarget;
+  timeoutMs?: number;
+}
+
 export interface PlanStep {
   id: string;
   kind: StepKind;
   label: string;
-  target?: string;
+  target?: SemanticTarget;
   text?: string;
+  key?: string;
+  amount?: number;
   requiresApproval?: boolean;
   risk?: RiskLevel;
+  verification?: VerificationSpec;
 }
 
 export interface Plan {
@@ -58,6 +102,7 @@ export interface SessionState {
 export type SessionEvent =
   | { type: 'SET_MODE'; mode: SessionMode }
   | { type: 'START_LISTENING' }
+  | { type: 'START_PLANNING' }
   | { type: 'PLAN_RECEIVED'; plan: Plan }
   | { type: 'APPROVE' }
   | { type: 'DENY' }
@@ -91,6 +136,43 @@ export interface OverlayState {
   label?: string;
 }
 
+export interface ResolvedTarget {
+  role: SemanticRole;
+  rawRole?: string;
+  label: string;
+  text?: string;
+  app?: string;
+  window?: string;
+  bounds: Rect;
+  source: 'accessibility' | 'ocr';
+  confidence: number;
+}
+
+export interface DesktopWindow {
+  id: string;
+  pid: number | null;
+  title: string;
+  app: string;
+  bounds: Rect;
+}
+
+export interface DesktopObservation {
+  activeWindow: DesktopWindow | null;
+  targets: ResolvedTarget[];
+  accessibility: 'ready' | 'unavailable' | 'empty';
+  ocr: 'ready' | 'unavailable' | 'empty';
+  notice?: string;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  verified: boolean;
+  detail: string;
+  driver: 'xdotool' | 'fixture';
+  target?: ResolvedTarget;
+  source?: 'accessibility' | 'ocr';
+}
+
 export type DriverAction =
   | { type: 'move'; x: number; y: number }
   | { type: 'click'; x?: number; y?: number; button?: 'left' | 'right' | 'middle' }
@@ -111,9 +193,11 @@ export interface LumenApi {
   captureStop(): Promise<{ ok: boolean }>;
   onCaptureFrame(callback: (frame: CaptureFrame) => void): () => void;
   overlayUpdate(state: OverlayState): Promise<void>;
-  driverRun(action: DriverAction): Promise<DriverResult>;
+  observe(): Promise<DesktopObservation>;
+  resolveTarget(target: SemanticTarget): Promise<ResolvedTarget | null>;
+  executeAction(step: PlanStep): Promise<ActionResult>;
   driverSmoke(): Promise<DriverResult>;
-  planWithGemini(prompt: string): Promise<Plan>;
+  planWithGemini(prompt: string, observation: DesktopObservation): Promise<Plan>;
   onSessionCommand(callback: (command: 'toggle' | 'stop') => void): () => void;
   onFocusScratch(callback: () => void): () => void;
 }

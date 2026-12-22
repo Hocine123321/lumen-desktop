@@ -1,7 +1,7 @@
 import type { PlanStep, SessionMode } from './types';
 
 export function requiresApproval(step: PlanStep): boolean {
-  return step.requiresApproval === true || step.kind === 'send' || step.risk === 'high';
+  return step.requiresApproval === true || step.kind === 'send' || step.kind === 'delete' || step.risk === 'high';
 }
 
 export type ModeDecision = 'execute' | 'dry-run' | 'skip';

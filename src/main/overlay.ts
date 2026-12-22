@@ -113,7 +113,18 @@ export class OverlayController {
     const win = await this.ensureWindow();
     const bounds = screen.getPrimaryDisplay().bounds;
     win.setBounds(bounds);
-    const payload = JSON.stringify(state).replaceAll('<', '\\u003c');
+    const shifted: OverlayState = state.rect
+      ? {
+          ...state,
+          rect: {
+            x: state.rect.x - bounds.x,
+            y: state.rect.y - bounds.y,
+            width: state.rect.width,
+            height: state.rect.height
+          }
+        }
+      : state;
+    const payload = JSON.stringify(shifted).replaceAll('<', '\\u003c');
     await win.webContents.executeJavaScript(`window.renderOverlay(${payload})`);
     if (state.visible) {
       win.showInactive();

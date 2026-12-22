@@ -6,7 +6,7 @@ import type { Settings } from '../shared/types';
 
 export function defaultSettings(): Settings {
   return {
-    provider: 'scripted',
+    provider: 'gemini',
     mode: 'read-only',
     driver: 'auto',
     overlayEnabled: true,

@@ -21,6 +21,7 @@
     "dist:linux": "electron-vite build && electron-builder --linux AppImage deb --x64 --publish never"
   },
   "dependencies": {
+    "dbus-next": "^0.10.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "zod": "^4.1.0"

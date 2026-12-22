@@ -7,6 +7,95 @@ export const rectSchema = z.object({
   height: z.number().positive()
 });
 
+export const semanticRoleSchema = z.enum([
+  'button',
+  'textField',
+  'link',
+  'menuItem',
+  'tab',
+  'checkbox',
+  'radio',
+  'listItem',
+  'comboBox',
+  'scrollBar',
+  'text',
+  'window',
+  'other'
+]);
+
+export const resolvedTargetSchema = z.object({
+  role: semanticRoleSchema,
+  rawRole: z.string().max(200).optional(),
+  label: z.string().max(500),
+  text: z.string().max(1000).optional(),
+  app: z.string().max(200).optional(),
+  window: z.string().max(400).optional(),
+  bounds: rectSchema,
+  source: z.enum(['accessibility', 'ocr']),
+  confidence: z.number().min(0).max(1)
+});
+
+export const desktopWindowSchema = z.object({
+  id: z.string().max(80),
+  pid: z.number().int().nullable(),
+  title: z.string().max(400),
+  app: z.string().max(200),
+  bounds: rectSchema
+});
+
+export const desktopObservationSchema = z.object({
+  activeWindow: desktopWindowSchema.nullable(),
+  targets: z.array(resolvedTargetSchema).max(200),
+  accessibility: z.enum(['ready', 'unavailable', 'empty']),
+  ocr: z.enum(['ready', 'unavailable', 'empty']),
+  notice: z.string().max(1200).optional()
+});
+
+export const semanticTargetSchema = z.object({
+  role: semanticRoleSchema.optional(),
+  label: z.string().max(200).optional(),
+  app: z.string().max(120).optional(),
+  window: z.string().max(200).optional(),
+  text: z.string().max(400).optional(),
+  exact: z.boolean().optional(),
+  index: z.number().int().min(0).max(50).optional()
+});
+
+export const verificationSchema = z.object({
+  kind: z.enum(['targetText', 'screenText', 'windowTitle', 'changed']),
+  text: z.string().max(400).optional(),
+  target: semanticTargetSchema.optional(),
+  timeoutMs: z.number().int().min(200).max(5000).optional()
+});
+
+export const planStepSchema = z.object({
+  id: z.string().min(1).max(80),
+  kind: z.enum(['highlight', 'click', 'type', 'key', 'scroll', 'send', 'delete', 'wait']),
+  label: z.string().min(1).max(200),
+  target: semanticTargetSchema.optional(),
+  text: z.string().max(500).optional(),
+  key: z.string().max(80).optional(),
+  amount: z.number().int().min(-20).max(20).optional(),
+  requiresApproval: z.boolean().optional(),
+  risk: z.enum(['low', 'medium', 'high']).optional(),
+  verification: verificationSchema.optional()
+});
+
+export const overlayStateSchema = z.object({
+  visible: z.boolean(),
+  rect: rectSchema.optional(),
+  label: z.string().max(200).optional()
+});
+
+export const settingsSchema = z.object({
+  provider: z.enum(['scripted', 'gemini']),
+  mode: z.enum(['read-only', 'dry-run', 'drive']),
+  driver: z.enum(['auto', 'xdotool', 'fixture']),
+  overlayEnabled: z.boolean(),
+  budgetMinutes: z.number().min(1).max(480),
+  geminiApiKey: z.string().max(500)
+});
+
 export const driverActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('move'), x: z.number(), y: z.number() }),
   z.object({
@@ -24,33 +113,21 @@ export const driverActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('scroll'), amount: z.number().int().min(-20).max(20) })
 ]);
 
-export const overlayStateSchema = z.object({
-  visible: z.boolean(),
-  rect: rectSchema.optional(),
-  label: z.string().max(140).optional()
-});
-
-export const settingsSchema = z.object({
-  provider: z.enum(['scripted', 'gemini']),
-  mode: z.enum(['read-only', 'dry-run', 'drive']),
-  driver: z.enum(['auto', 'xdotool', 'fixture']),
-  overlayEnabled: z.boolean(),
-  budgetMinutes: z.number().min(1).max(480),
-  geminiApiKey: z.string().max(500)
-});
-
 export const generatedPlanStepSchema = z.object({
-  kind: z.enum(['highlight', 'type', 'send', 'wait']),
-  label: z.string().min(1).max(160),
-  target: z.string().max(160).optional(),
+  kind: z.enum(['highlight', 'click', 'type', 'key', 'scroll', 'send', 'delete', 'wait']),
+  label: z.string().min(1).max(180),
+  target: semanticTargetSchema.optional(),
   text: z.string().max(500).optional(),
+  key: z.string().max(80).optional(),
+  amount: z.number().int().min(-20).max(20).optional(),
   requiresApproval: z.boolean().optional().default(false),
-  risk: z.enum(['low', 'medium', 'high']).optional().default('low')
+  risk: z.enum(['low', 'medium', 'high']).optional().default('low'),
+  verification: verificationSchema.optional()
 });
 
 export const generatedPlanSchema = z.object({
   title: z.string().min(1).max(120),
-  summary: z.string().min(1).max(600),
-  warnings: z.array(z.string().max(240)).max(5).optional().default([]),
-  steps: z.array(generatedPlanStepSchema).min(1).max(6)
+  summary: z.string().min(1).max(700),
+  warnings: z.array(z.string().max(300)).max(5).optional().default([]),
+  steps: z.array(generatedPlanStepSchema).min(1).max(8)
 });

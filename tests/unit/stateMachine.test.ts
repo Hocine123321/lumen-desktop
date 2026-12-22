@@ -16,7 +16,16 @@ describe('session state machine', () => {
     expect(state.status).toBe('done');
   });
 
-  it('waits for approval and continues after approve', () => {
+  it('moves from listening to planning', () => {
+    let state = createInitialSession('drive');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'START_PLANNING' });
+    expect(state.status).toBe('planning');
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('show-me') });
+    expect(state.status).toBe('executing');
+  });
+
+  it('waits for approval in drive mode and continues after approve', () => {
     let state = createInitialSession('drive');
     state = sessionReducer(state, { type: 'START_LISTENING' });
     const plan = getScriptedPlan('approval');
@@ -26,6 +35,13 @@ describe('session state machine', () => {
     state = sessionReducer(state, { type: 'APPROVE' });
     expect(state.status).toBe('executing');
     expect(state.approved).toBe(true);
+  });
+
+  it('does not pause for approval in read-only mode', () => {
+    let state = createInitialSession('read-only');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('approval') });
+    expect(state.status).toBe('executing');
   });
 
   it('denies approval without executing', () => {
