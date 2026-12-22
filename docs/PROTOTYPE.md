@@ -17,7 +17,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Special Scratch field target: focus Lumen, type with `xdotool`, verify the DOM value.
 - [x] Clear session, approval, and error states; action log with target source and verification evidence.
 - [x] Stop button, Esc-twice stop (window focused), global shortcut path.
-- [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (OCR targeting of `xmessage` + `xdotool` clicks/typing + approval + scratch DOM verification).
+- [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (OCR targeting of a Tk target window + `xdotool` clicks/typing + approval + scratch DOM verification).
 - [x] GitHub Actions Linux x64 AppImage and `.deb` artifacts with checksums.
 
 ## CI acceptance
@@ -28,7 +28,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - `pnpm test` (Vitest unit tests, including resolver and OCR TSV parsing)
 - `pnpm build`
 - `xvfb-run -a pnpm test:e2e` (Playwright Electron, fixture capture/driver, scripted provider)
-- Real X11 e2e under Xvfb (1920×1080) + openbox + `dbus-run-session`, with `tesseract-ocr`, `xmessage` (`x11-utils`), `at-spi2-core`, and `xdotool`
+- Real X11 e2e under Xvfb (1920×1080) + openbox + `dbus-run-session`, with `tesseract-ocr`, `python3-tk` (test target window), `at-spi2-core`, and `xdotool`
 
 `.github/workflows/release.yml` must upload:
 

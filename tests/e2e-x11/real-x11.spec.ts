@@ -6,14 +6,17 @@ import {
   type Page
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 let app: ElectronApplication;
 let page: Page;
+let targetScript = '';
 const children: ChildProcess[] = [];
-let xmessageFontArgs: string[] = [];
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -39,38 +42,11 @@ async function findLumenWindow(): Promise<string> {
   throw new Error('Lumen window was not found with xdotool.');
 }
 
-async function findXmessageWindow(): Promise<string> {
-  const end = Date.now() + 9000;
-  while (Date.now() < end) {
-    for (const args of [
-      ['search', '--onlyvisible', '--class', 'Xmessage'],
-      ['search', '--onlyvisible', '--classname', 'xmessage'],
-      ['search', '--onlyvisible', '--name', 'xmessage']
-    ]) {
-      try {
-        const out = await xdotool(args);
-        const ids = out.trim().split(/\r?\n/).filter(Boolean);
-        if (ids.length > 0) return ids[ids.length - 1];
-      } catch {
-        // Try the other search below.
-      }
-    }
-    await wait(200);
-  }
-  throw new Error('xmessage window was not found with xdotool.');
-}
-
-function spawnXmessage(): { exit: Promise<number | null> } {
-  const child = spawn(
-    'xmessage',
-    [
-      ...xmessageFontArgs,
-      '-buttons',
-      'Send:101,Delete:102,OK:103',
-      'Lumen X11 target window'
-    ],
-    { stdio: 'ignore' }
-  );
+function spawnTarget(): { exit: Promise<number | null> } {
+  const child = spawn('python3', [targetScript], {
+    stdio: 'ignore',
+    env: { ...process.env, NO_AT_BRIDGE: '1' }
+  });
   children.push(child);
   const exit = new Promise<number | null>((resolve) => {
     let settled = false;
@@ -85,35 +61,33 @@ function spawnXmessage(): { exit: Promise<number | null> } {
   return { exit };
 }
 
-async function resolveXmessageFont(): Promise<string[]> {
-  const candidates = [
-    '-misc-fixed-medium-r-normal--20-200-75-75-c-100-iso10646-1',
-    '-misc-fixed-medium-r-normal--24-240-75-75-c-120-iso10646-1',
-    '10x20',
-    '12x24'
-  ];
-  for (const candidate of candidates) {
-    try {
-      const { stdout } = await execFileAsync('xlsfonts', ['-fn', candidate], {
-        timeout: 3000
-      });
-      if (String(stdout).trim()) {
-        return ['-xrm', `*font: ${candidate}`];
+async function findTargetWindow(): Promise<string> {
+  const end = Date.now() + 9000;
+  while (Date.now() < end) {
+    for (const args of [
+      ['search', '--onlyvisible', '--name', '^Lumen X11 target$'],
+      ['search', '--onlyvisible', '--name', 'Lumen X11 target']
+    ]) {
+      try {
+        const out = await xdotool(args);
+        const ids = out.trim().split(/\r?\n/).filter(Boolean);
+        if (ids.length > 0) return ids[ids.length - 1];
+      } catch {
+        // Try the other title search below.
       }
-    } catch {
-      // Try the next larger font.
     }
+    await wait(200);
   }
-  return [];
+  throw new Error('The Lumen X11 target window was not found with xdotool.');
 }
 
 async function openTargetWindow(): Promise<{ exit: Promise<number | null> }> {
-  const { exit } = spawnXmessage();
-  const id = await findXmessageWindow();
-  await xdotool(['windowmove', id, '10', '10']);
+  const { exit } = spawnTarget();
+  const id = await findTargetWindow();
+  await xdotool(['windowmove', id, '20', '20']);
   await xdotool(['windowraise', id]).catch(() => undefined);
   await xdotool(['windowactivate', id]).catch(() => undefined);
-  await wait(450);
+  await wait(500);
   return { exit };
 }
 
@@ -166,6 +140,33 @@ async function waitForSessionEnd(): Promise<void> {
 
 test.describe.serial('Lumen real X11 session', () => {
   test.beforeAll(async () => {
+    targetScript = path.join(tmpdir(), `lumen-x11-target-${process.pid}.py`);
+    writeFileSync(
+      targetScript,
+      [
+        'import sys',
+        'import tkinter as tk',
+        '',
+        'result = [0]',
+        'root = tk.Tk()',
+        'root.title("Lumen X11 target")',
+        'root.geometry("+20+20")',
+        '',
+        'def choose(code):',
+        '    result[0] = code',
+        '    root.quit()',
+        '',
+        'tk.Label(root, text="Lumen X11 target window", font=("DejaVu Sans", 16)).pack(padx=24, pady=(18, 10))',
+        'row = tk.Frame(root)',
+        'row.pack(padx=18, pady=(0, 16))',
+        'for text, code in (("Send", 101), ("Delete", 102), ("OK", 103)):',
+        '    tk.Button(row, text=text, font=("DejaVu Sans", 16, "bold"), width=7, command=lambda c=code: choose(c)).pack(side="left", padx=6)',
+        'root.mainloop()',
+        'sys.exit(result[0])',
+        ''
+      ].join('\n')
+    );
+
     app = await electron.launch({
       args: ['--no-sandbox', '.'],
       env: {
@@ -182,7 +183,6 @@ test.describe.serial('Lumen real X11 session', () => {
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByTestId('status')).toHaveText(/idle/i);
     await expect(page.getByTestId('show-me')).toBeVisible({ timeout: 15_000 });
-    xmessageFontArgs = await resolveXmessageFont();
 
     const lumenId = await findLumenWindow();
     await xdotool(['windowmove', lumenId, '690', '280']);

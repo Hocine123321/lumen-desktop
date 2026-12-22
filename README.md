@@ -100,14 +100,14 @@ pnpm typecheck
 pnpm test
 pnpm build
 xvfb-run -a pnpm test:e2e
-# Real X11 session with xdotool, tesseract, xmessage, and a D-Bus accessibility bus:
+# Real X11 session with xdotool, tesseract, a Tk target window, and a D-Bus accessibility bus:
 pnpm test:e2e:x11
 pnpm dist:linux
 ```
 
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 test uses real screen capture, OCR targeting of `xmessage` buttons, `xdotool` clicks and typing, approval gates, and DOM verification of the scratch field.
+- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 test uses real screen capture, OCR targeting of a Tk target dialog's buttons, `xdotool` clicks and typing, approval gates, and DOM verification of the scratch field.
 - `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes and uploads them with checksums as workflow artifacts.
 - `.github/workflows/release.yml` runs on `v*` tags or versioned `package.json` changes on `main`, verifies the tag/version, builds, and publishes a GitHub Release. `v0.1.0` is live.
 - See [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for the release and compiler plan.
