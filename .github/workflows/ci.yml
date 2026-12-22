@@ -15,6 +15,8 @@ concurrency:
 jobs:
   check:
     name: Typecheck, unit, build, and Electron e2e
+    # Private-repo Actions are blocked by account billing; the public CI mirror runs the runner jobs.
+    if: github.repository == 'Hocine123321/lumen-desktop-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
