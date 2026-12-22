@@ -77,7 +77,7 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
 
     await page.getByTestId('approve').click();
     await expect(page.getByTestId('action-log')).toContainText('Approved: Send the prepared message');
-    await expect(page.getByTestId('action-log')).toContainText('fixture: would key (Return)');
+    await expect(page.getByTestId('action-log')).toContainText('fixture: key (Return)');
     await expect(page.getByTestId('action-log')).toContainText('Verified: screen changes (fixture)');
     await expect(page.getByTestId('status')).toHaveText('done');
   });
