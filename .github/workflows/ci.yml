@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            xvfb xdotool libgtk-3-0 libnss3 libasound2t64 libgbm1 \
+            xvfb openbox xdotool libgtk-3-0 libnss3 libasound2t64 libgbm1 \
             libxss1 libxtst6 libatspi2.0-0 libuuid1 libsecret-1-0 \
             libnotify4 xdg-utils
       - name: Install dependencies
@@ -40,13 +40,19 @@ jobs:
         run: pnpm test
       - name: Build
         run: pnpm build
-      - name: Electron e2e under Xvfb
+      - name: Electron e2e under Xvfb (fixture capture and driver)
         run: xvfb-run -a pnpm test:e2e
+      - name: Electron e2e under Xvfb (real screen capture and xdotool)
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash -c \
+            'openbox --sm-disable >/tmp/openbox.log 2>&1 & sleep 1; pnpm test:e2e:x11'
       - name: Upload e2e results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: lumen-e2e-results
-          path: test-results
+          path: |
+            test-results
+            test-results-x11
           if-no-files-found: ignore
           retention-days: 7

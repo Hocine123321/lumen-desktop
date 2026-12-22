@@ -38,7 +38,7 @@ function delay(ms: number): Promise<void> {
 }
 
 async function resolveDriver(requested: Settings['driver']): Promise<ComputerDriver> {
-  const forceFixture = process.env.LUMEN_E2E === '1' || process.env.LUMEN_DRIVER === 'fixture';
+  const forceFixture = process.env.LUMEN_DRIVER === 'fixture';
   const wantXdotool =
     !forceFixture && (requested === 'xdotool' || (requested === 'auto' && process.env.LUMEN_DRIVER !== 'fixture'));
   if (wantXdotool && (await xdotoolDriver.isAvailable())) return xdotoolDriver;
@@ -102,8 +102,7 @@ function registerIpc(): void {
 
   ipcMain.handle('capture:start', async () => {
     if (!capture) return { ok: false, detail: 'Capture service is not ready.' };
-    const requested =
-      process.env.LUMEN_E2E === '1' || process.env.LUMEN_CAPTURE === 'fixture' ? 'fixture' : 'auto';
+    const requested = process.env.LUMEN_CAPTURE === 'fixture' ? 'fixture' : 'auto';
     return capture.start(requested);
   });
 

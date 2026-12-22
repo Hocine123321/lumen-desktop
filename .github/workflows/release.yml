@@ -1,32 +1,33 @@
-name: Build Linux installers
+name: Release
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
     tags:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: lumen-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  linux-installers:
-    name: Linux x64 AppImage and deb
-    # The main repo is public, so GitHub-hosted runners work there; the CI mirror stays as a backup.
+  release:
+    name: Build and publish Linux installers
     if: github.repository == 'Hocine123321/lumen-desktop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Verify tag matches package.json
+        run: node scripts/check-release-version.mjs
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
       - name: Typecheck and unit tests
@@ -40,13 +41,24 @@ jobs:
           cd release
           sha256sum Lumen-*.AppImage lumen_*.deb > SHA256SUMS.txt
           ls -lh
-      - name: Upload AppImage, deb, and checksums
-        uses: actions/upload-artifact@v7
-        with:
-          name: lumen-linux-x64-installers
-          path: |
+      - name: Create draft release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          assets=(
             release/Lumen-*.AppImage
             release/lumen_*.deb
             release/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 14
+          )
+          if [ -f release/latest-linux.yml ]; then
+            assets+=(release/latest-linux.yml)
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; uploading assets with clobber."
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Lumen $tag" --generate-notes
+          fi
+          gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

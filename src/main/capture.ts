@@ -20,9 +20,7 @@ export class CaptureService {
   start(requested: 'auto' | 'fixture' = 'auto'): { ok: boolean; detail: string } {
     this.stop();
     this.mode =
-      requested === 'fixture' || process.env.LUMEN_E2E === '1' || process.env.LUMEN_CAPTURE === 'fixture'
-        ? 'fixture'
-        : 'screen';
+      requested === 'fixture' || process.env.LUMEN_CAPTURE === 'fixture' ? 'fixture' : 'screen';
     this.ticks = 0;
     void this.tick();
     this.timer = setInterval(() => void this.tick(), 1000);

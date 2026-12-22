@@ -83,13 +83,16 @@ pnpm typecheck
 pnpm test
 pnpm build
 xvfb-run -a pnpm test:e2e
+# On a real X11 session with openbox/xdotool: pnpm test:e2e:x11
 pnpm dist:linux
 ```
 
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs typecheck, unit tests, build, and Electron e2e under Xvfb on push/PR.
-- `.github/workflows/release.yml` builds `AppImage` and `.deb` on `workflow_dispatch` or a `v*` tag and uploads them as workflow artifacts. Nothing is published to GitHub Releases yet.
+- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 `desktopCapturer` + `xdotool` e2e under Xvfb + openbox on push/PR.
+- `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes and uploads them with checksums as workflow artifacts.
+- `.github/workflows/release.yml` runs only on `v*` tags, verifies the tag matches `package.json`, builds the installers, and publishes a GitHub Release with the assets. First run is still pending the first tag.
+- See [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for the release and compiler plan.
 
 ## Known limitations (on purpose)
 
@@ -101,6 +104,7 @@ GitHub Actions:
 - No real email send/delete; approvals are mock send gates.
 - No OpenAI models or packages. No API keys are required for the default path.
 - Unsigned installers, no auto-update, no Snap/Flatpak/rpm, no enterprise SSO/DLP/audit export.
+- The tag-triggered GitHub Release workflow is defined but has not run until the first `v*` tag is pushed.
 - The screen may contain sensitive data; keep password managers closed and use Stop.
 
 ## Layout
@@ -110,8 +114,10 @@ GitHub Actions:
 - `src/renderer/` — React UI and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, scripted provider, Gemini adapter.
 - `tests/unit/` — Vitest unit tests.
-- `tests/e2e/` — Playwright Electron tests under Xvfb.
+- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver).
+- `tests/e2e-x11/` — Playwright Electron test under Xvfb + openbox (real X11 capture + xdotool).
 - `docs/PROTOTYPE.md` — prototype acceptance and handoff notes.
+- `docs/RELEASE_PIPELINE.md` — compiler workflows, tags, GitHub Releases, checksums, and rollback plan.
 
 ## License
 

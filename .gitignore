@@ -2,6 +2,7 @@ node_modules/
 out/
 release/
 test-results/
+test-results-x11/
 playwright-report/
 *.log
 .DS_Store

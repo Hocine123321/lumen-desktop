@@ -1,0 +1,50 @@
+name: Build Linux installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lumen-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-installers:
+    name: Linux x64 AppImage and deb
+    if: github.repository == 'Hocine123321/lumen-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+      - name: Typecheck and unit tests
+        run: |
+          pnpm typecheck
+          pnpm test
+      - name: Build Linux installers
+        run: pnpm dist:linux
+      - name: Write checksums
+        run: |
+          cd release
+          sha256sum Lumen-*.AppImage lumen_*.deb > SHA256SUMS.txt
+          ls -lh
+      - name: Upload AppImage, deb, and checksums
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumen-linux-x64-installers
+          path: |
+            release/Lumen-*.AppImage
+            release/lumen_*.deb
+            release/SHA256SUMS.txt
+            release/latest-linux.yml
+          if-no-files-found: error
+          retention-days: 14

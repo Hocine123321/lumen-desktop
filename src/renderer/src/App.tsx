@@ -626,6 +626,10 @@ export default function App() {
           <div className="meta-line" data-testid="capture-status">
             {captureOn && captureFrame ? `${captureFrame.sourceName} · ${captureFrame.width}×${captureFrame.height}` : 'No capture yet'}
           </div>
+          <div className="meta-line">
+            <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span>
+            <span> capture path</span>
+          </div>
           <div className="capture-frame">
             {captureFrame ? (
               <img data-testid="capture-preview" src={captureFrame.dataUrl} alt="Desktop preview" />
