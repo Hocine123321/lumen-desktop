@@ -17,8 +17,8 @@ concurrency:
 jobs:
   linux-installers:
     name: Linux x64 AppImage and deb
-    # Private-repo Actions are blocked by account billing; the public CI mirror runs the runner jobs.
-    if: github.repository == 'Hocine123321/lumen-desktop-ci'
+    # The main repo is public, so GitHub-hosted runners work there; the CI mirror stays as a backup.
+    if: github.repository == 'Hocine123321/lumen-desktop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
