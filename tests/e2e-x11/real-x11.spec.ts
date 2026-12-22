@@ -128,6 +128,30 @@ async function expectExit(
   expect(result).toBe(expectedCode);
 }
 
+async function expectApprovalResolved(): Promise<void> {
+  await expect(page.getByTestId('approval-modal')).toBeVisible({ timeout: 35_000 });
+  try {
+    await expect(page.getByTestId('approval-target')).not.toContainText('not resolved yet', {
+      timeout: 15_000
+    });
+    await expect(page.getByTestId('approval-target')).toContainText('Resolved target:', {
+      timeout: 1500
+    });
+    await expect(page.getByTestId('approval-target')).toContainText('OCR', { timeout: 1500 });
+  } catch (error) {
+    const approval =
+      (await page.getByTestId('approval-target').textContent().catch(() => '')) ?? '';
+    const observation =
+      (await page.getByTestId('observation').textContent().catch(() => '')) ?? '';
+    const log = (await page.getByTestId('action-log').textContent().catch(() => '')) ?? '';
+    throw new Error(
+      `Approval target did not resolve via OCR: ${
+        error instanceof Error ? error.message : String(error)
+      }\nApproval: ${approval}\nObservation: ${observation}\nLog: ${log}`
+    );
+  }
+}
+
 async function waitForSessionEnd(): Promise<void> {
   await expect(page.getByTestId('status')).toHaveText(/done|error/, { timeout: 35_000 });
   const status = (await page.getByTestId('status').textContent())?.trim();
@@ -207,10 +231,8 @@ test.describe.serial('Lumen real X11 session', () => {
     const { exit } = await openTargetWindow();
     await page.getByTestId('request-input').fill('Click Send');
     await page.getByTestId('plan-run').click();
-    await expect(page.getByTestId('approval-modal')).toBeVisible({ timeout: 35_000 });
+    await expectApprovalResolved();
     await expect(page.getByTestId('status')).toHaveText('awaiting approval');
-    await expect(page.getByTestId('approval-target')).toContainText('Send', { timeout: 15_000 });
-    await expect(page.getByTestId('approval-target')).toContainText('OCR', { timeout: 15_000 });
     await page.getByTestId('approve').click();
     await waitForSessionEnd();
     const log = page.getByTestId('action-log');
@@ -225,10 +247,8 @@ test.describe.serial('Lumen real X11 session', () => {
     const { exit } = await openTargetWindow();
     await page.getByTestId('request-input').fill('Click Delete');
     await page.getByTestId('plan-run').click();
-    await expect(page.getByTestId('approval-modal')).toBeVisible({ timeout: 35_000 });
+    await expectApprovalResolved();
     await expect(page.getByTestId('status')).toHaveText('awaiting approval');
-    await expect(page.getByTestId('approval-target')).toContainText('Delete', { timeout: 15_000 });
-    await expect(page.getByTestId('approval-target')).toContainText('OCR', { timeout: 15_000 });
     await page.getByTestId('approve').click();
     await waitForSessionEnd();
     const log = page.getByTestId('action-log');

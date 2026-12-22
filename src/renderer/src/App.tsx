@@ -389,6 +389,21 @@ export default function App() {
       if (stoppedRef.current) return;
       setObservation(observed);
       addLog('info', observationSummary(observed));
+      if (observed.targets.length > 0) {
+        const previewFor = (source: ResolvedTarget['source']): string =>
+          observed.targets
+            .filter((target) => target.source === source)
+            .slice(0, 12)
+            .map(
+              (target) =>
+                `${truncate(target.label, 32)} (${Math.round(target.confidence * 100)}%)`
+            )
+            .join(' · ');
+        const axPreview = previewFor('accessibility');
+        const ocrPreview = previewFor('ocr');
+        if (axPreview) addLog('info', `Accessibility candidates: ${axPreview}`);
+        if (ocrPreview) addLog('info', `OCR candidates: ${ocrPreview}`);
+      }
       if (observed.notice) {
         addLog(
           observationNoticeIsWarning(observed) ? 'warn' : 'info',
@@ -669,10 +684,19 @@ export default function App() {
     void window.lumen
       .resolveTarget(targetSpec)
       .then((resolved) => {
-        if (alive) setApprovalTarget(resolved);
+        if (!alive) return;
+        setApprovalTarget(resolved);
+        if (!resolved) {
+          addLog(
+            'warn',
+            `Approval target ${describeTarget(targetSpec)} is not currently resolvable; Lumen retries when you approve.`
+          );
+        }
       })
-      .catch(() => {
-        if (alive) setApprovalTarget(null);
+      .catch((error) => {
+        if (!alive) return;
+        setApprovalTarget(null);
+        addLog('warn', `Approval target lookup failed: ${errorMessage(error)}`);
       });
     return () => {
       alive = false;
