@@ -24,7 +24,7 @@ test.describe.serial('Lumen prototype vertical slice', () => {
     await app?.close();
   });
 
-  test('capture preview, scripted plan, typing, and approval', async (_fixtures, testInfo) => {
+  test('capture preview, scripted plan, typing, and approval', async ({}, testInfo) => {
     await page.getByTestId('start-capture').click();
     await expect(page.getByTestId('capture-preview')).toBeVisible();
     await expect(page.getByTestId('capture-status')).toContainText('Fixture desktop');
