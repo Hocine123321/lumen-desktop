@@ -118,6 +118,7 @@ GitHub Actions:
 - `tests/e2e-x11/` — Playwright Electron test under Xvfb + openbox (real X11 capture + xdotool).
 - `docs/PROTOTYPE.md` — prototype acceptance and handoff notes.
 - `docs/RELEASE_PIPELINE.md` — compiler workflows, tags, GitHub Releases, checksums, and rollback plan.
+- `docs/PLAN2.md` — full polished rewrite plan (Plan 2 of 2).
 
 ## License
 
