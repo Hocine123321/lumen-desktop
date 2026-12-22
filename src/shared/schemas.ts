@@ -1,18 +1,18 @@
 import { z } from 'zod';
 
 export const rectSchema = z.object({
-  x: z.number().finite(),
-  y: z.number().finite(),
-  width: z.number().finite().positive(),
-  height: z.number().finite().positive()
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive(),
+  height: z.number().positive()
 });
 
 export const driverActionSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('move'), x: z.number().finite(), y: z.number().finite() }),
+  z.object({ type: z.literal('move'), x: z.number(), y: z.number() }),
   z.object({
     type: z.literal('click'),
-    x: z.number().finite().optional(),
-    y: z.number().finite().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
     button: z.enum(['left', 'right', 'middle']).optional()
   }),
   z.object({
