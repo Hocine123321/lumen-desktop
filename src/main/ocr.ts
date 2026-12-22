@@ -32,6 +32,15 @@ function clampRect(rect: Rect, width: number, height: number): Rect | null {
   return { x, y, width: right - x, height: bottom - y };
 }
 
+function cleanOcrLabel(value: string): string {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[()\[\]{}<>|:;,.!'"]+/, '')
+    .replace(/[()\[\]{}<>|:;,.!'"]+$/, '')
+    .trim();
+}
+
 /**
  * Convert Tesseract TSV word boxes into line targets. Words that sit on the same
  * Tesseract line but are far apart (for example buttons in a dialog) are split
@@ -71,11 +80,11 @@ export function parseOcrTsv(tsv: string): ResolvedTarget[] {
     let segment: OcrWord[] = [];
     const flush = (): void => {
       if (segment.length === 0) return;
-      const label = segment
-        .map((word) => word.text)
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const label = cleanOcrLabel(
+        segment
+          .map((word) => word.text)
+          .join(' ')
+      );
       // Always emit the line-level target: useful for multi-word labels and
       // phrase verification. For segments containing several words, also emit
       // each word as its own target, so a single button word inside a merged
@@ -96,10 +105,11 @@ export function parseOcrTsv(tsv: string): ResolvedTarget[] {
         });
         if (segment.length > 1) {
           for (const word of segment) {
-            if (word.text.length < 2) continue;
+            const wordLabel = cleanOcrLabel(word.text);
+            if (wordLabel.length < 2) continue;
             targets.push({
               role: 'text',
-              label: word.text,
+              label: wordLabel,
               bounds: {
                 x: word.left,
                 y: word.top,

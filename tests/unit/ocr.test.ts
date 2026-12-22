@@ -65,4 +65,14 @@ describe('OCR TSV parsing', () => {
     expect(parseOcrTsv('')).toEqual([]);
     expect(parseOcrTsv(HEADER)).toEqual([]);
   });
+
+  it('strips button bevel punctuation from OCR labels', () => {
+    const tsv = [
+      HEADER,
+      row(4, 1, 1, 40, 20, 60, 22, 88, '(Send)'),
+      row(4, 1, 2, 220, 20, 76, 22, 86, 'Delete)'),
+      row(4, 1, 3, 420, 20, 40, 22, 90, '(OK)')
+    ].join('\n');
+    expect(parseOcrTsv(tsv).map((target) => target.label)).toEqual(['Send', 'Delete', 'OK']);
+  });
 });
