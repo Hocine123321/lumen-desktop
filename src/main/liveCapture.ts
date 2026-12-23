@@ -16,6 +16,8 @@ const FALLBACK_INTERVAL_MS = 450;
 const PREVIEW_MAX_WIDTH = 960;
 const PREVIEW_MAX_HEIGHT = 540;
 const WORKER_START_TIMEOUT_MS = 7000;
+const WORKER_RESTART_DELAY_MS = 300;
+const MAX_WORKER_ATTEMPTS = 2;
 const SNAPSHOT_RING_SIZE = 2;
 const SIGNIFICANT_RATIO = 0.02;
 
@@ -80,6 +82,8 @@ export class LiveCaptureService implements CaptureAccess {
   private fixtureTimer: NodeJS.Timeout | null = null;
   private fallbackTimer: NodeJS.Timeout | null = null;
   private workerStartTimer: NodeJS.Timeout | null = null;
+  private workerRestartTimer: NodeJS.Timeout | null = null;
+  private workerAttempts = 0;
   private worker: BrowserWindow | null = null;
   private stoppingWorker = false;
   private latestSnapshot: SnapshotFrame | null = null;
@@ -140,6 +144,7 @@ export class LiveCaptureService implements CaptureAccess {
       requested === 'fixture' || process.env.LUMEN_CAPTURE === 'fixture' ? 'fixture' : 'screen';
     this.running = true;
     this.ticks = 0;
+    this.workerAttempts = 0;
     this.changeEpisode = false;
     this.quietMetaCount = 0;
     this.baseNotice = '';
@@ -287,6 +292,10 @@ export class LiveCaptureService implements CaptureAccess {
       clearTimeout(this.workerStartTimer);
       this.workerStartTimer = null;
     }
+    if (this.workerRestartTimer) {
+      clearTimeout(this.workerRestartTimer);
+      this.workerRestartTimer = null;
+    }
   }
 
   private refreshNotice(): void {
@@ -308,6 +317,7 @@ export class LiveCaptureService implements CaptureAccess {
   private startWorker(): void {
     this.stopWorker();
     this.stoppingWorker = false;
+    this.workerAttempts += 1;
     const worker = new BrowserWindow({
       show: false,
       width: 320,
@@ -361,7 +371,26 @@ export class LiveCaptureService implements CaptureAccess {
     }
     this.workerStartTimer = setTimeout(() => {
       this.workerStartTimer = null;
-      if (this.running && this.worker === worker && this.stateValue.backend === 'display-media' && !this.latestSnapshot) {
+      if (
+        this.running &&
+        this.worker === worker &&
+        this.stateValue.backend === 'display-media' &&
+        !this.latestSnapshot
+      ) {
+        if (this.workerAttempts < MAX_WORKER_ATTEMPTS) {
+          this.stopWorker();
+          this.workerRestartTimer = setTimeout(() => {
+            this.workerRestartTimer = null;
+            if (
+              this.running &&
+              this.stateValue.backend === 'display-media' &&
+              !this.latestSnapshot
+            ) {
+              this.startWorker();
+            }
+          }, WORKER_RESTART_DELAY_MS);
+          return;
+        }
         this.startFallback('Live capture worker did not produce a frame in time.');
       }
     }, WORKER_START_TIMEOUT_MS);

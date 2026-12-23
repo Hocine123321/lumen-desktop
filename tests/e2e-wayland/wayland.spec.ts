@@ -291,22 +291,22 @@ test.describe.serial('Lumen native Wayland session', () => {
   });
 
   test('captures the Wayland desktop through the PipeWire portal', async () => {
-    await page
-      .getByTestId('start-capture')
-      .evaluate((element) => (element as HTMLButtonElement).click());
     try {
+      await page
+        .getByTestId('start-capture')
+        .evaluate((element) => (element as HTMLButtonElement).click());
       await expect(page.getByTestId('capture-mode')).toHaveText('screen', { timeout: 25_000 });
+      await expect(page.getByTestId('capture-preview')).toBeVisible();
+      await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
+      await expect(page.getByTestId('perception-status')).toContainText('wayland');
+      await expect(page.getByTestId('perception-status')).toContainText('display-media');
+      await expect(page.getByTestId('perception-status')).toContainText('FPS');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `${message}\n--- Live capture diagnostics ---\n${await uiDiagnostics('capture startup')}`
+        `${message}\n--- Live capture diagnostics ---\n${await uiDiagnostics('capture session')}`
       );
     }
-    await expect(page.getByTestId('capture-preview')).toBeVisible();
-    await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
-    await expect(page.getByTestId('perception-status')).toContainText('wayland');
-    await expect(page.getByTestId('perception-status')).toContainText('display-media');
-    await expect(page.getByTestId('perception-status')).toContainText('FPS');
   });
 
   test('targets and clicks a GTK Wayland window with ydotool', async () => {
