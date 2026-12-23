@@ -277,7 +277,7 @@ test.describe.serial('Lumen native Wayland session', () => {
     }
 
     app = await electron.launch({
-      args: ['--no-sandbox', '.'],
+      args: ['--no-sandbox', '--ozone-platform=wayland', '.'],
       env: {
         ...process.env,
         LUMEN_E2E: '1',
@@ -333,6 +333,13 @@ test.describe.serial('Lumen native Wayland session', () => {
 
   test('targets and clicks a GTK Wayland window with ydotool', async () => {
     test.setTimeout(90_000);
+    await expect
+      .poll(
+        async () =>
+          (await swayWindowNodes()).some((node) => (node.name ?? '').includes('Lumen')),
+        { timeout: 15_000 }
+      )
+      .toBe(true);
     const { exit } = spawnWaylandTarget();
     await focusTargetWindow('Lumen Wayland target');
     await wait(500);
@@ -349,6 +356,8 @@ test.describe.serial('Lumen native Wayland session', () => {
     }
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('ydotool click on "OK" (button, accessibility');
-    await expect(page.getByTestId('observation')).toContainText('Lumen Wayland target');
+    const observation = page.getByTestId('observation');
+    await expect(observation).toContainText('Lumen Wayland target');
+    await expect(observation).not.toContainText('No active window detected');
   });
 });

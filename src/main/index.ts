@@ -29,6 +29,7 @@ import {
 import type {
   DesktopObservation,
   LivePerceptionState,
+  Rect,
   ReplanContext,
   SemanticTarget,
   Settings
@@ -44,6 +45,7 @@ import { UpdateManager } from './updateManager';
 import { GEMINI_LIVE_WS_BASE, VoiceSession } from './voice';
 import { LiveCaptureService, type CaptureAccess } from './liveCapture';
 import { detectPlatformSession } from './platform';
+import { getSwayWindowByPid, swaySocketPath } from './sway';
 
 const nativeWayland =
   process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY);
@@ -76,6 +78,7 @@ let updateManager: UpdateManager | null = null;
 let voiceSession: VoiceSession | null = null;
 let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
+let ownWindowBoundsCache: Rect | null = null;
 
 const xdotoolDriver = new XdotoolDriver();
 const ydotoolDriver = new YdotoolDriver();
@@ -162,15 +165,29 @@ async function resolveDriver(requested: Settings['driver']): Promise<ComputerDri
   return fixtureDriver;
 }
 
+async function resolveOwnWindowBounds(): Promise<Rect | null> {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  if (detectPlatformSession() === 'wayland' && swaySocketPath()) {
+    // Wayland clients cannot know their own screen position; trust only the
+    // sway compositor's geometry when it is available.
+    const swayWindow = await getSwayWindowByPid(process.pid, mainWindow.getTitle()).catch(
+      () => null
+    );
+    ownWindowBoundsCache = swayWindow ? swayWindow.bounds : null;
+    return ownWindowBoundsCache;
+  }
+  if (!mainWindow.isVisible()) return null;
+  const bounds = mainWindow.getBounds();
+  ownWindowBoundsCache = bounds;
+  return bounds;
+}
+
 async function observeForApp(options: {
   profile?: 'full' | 'fast';
   targetHint?: SemanticTarget | null;
 } = {}): Promise<DesktopObservation> {
   const fixture = isFixtureCapture();
-  const excludeRect =
-    !fixture && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
-      ? mainWindow.getBounds()
-      : null;
+  const excludeRect = !fixture ? await resolveOwnWindowBounds() : null;
   const excludePids = new Set<number>([process.pid]);
   try {
     for (const metric of app.getAppMetrics()) excludePids.add(metric.pid);
@@ -189,9 +206,11 @@ async function observeForApp(options: {
 
 function scratchTargetForApp() {
   const bounds =
-    mainWindow && !mainWindow.isDestroyed()
-      ? mainWindow.getContentBounds()
-      : screen.getPrimaryDisplay().bounds;
+    detectPlatformSession() === 'wayland' && ownWindowBoundsCache
+      ? ownWindowBoundsCache
+      : mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.getContentBounds()
+        : screen.getPrimaryDisplay().bounds;
   return scratchResolvedTarget(bounds);
 }
 
@@ -239,7 +258,18 @@ function createMainWindow(): BrowserWindow {
       sandbox: false
     }
   });
-  win.once('ready-to-show', () => win.show());
+  let shown = false;
+  const showMainWindow = (): void => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    win.show();
+  };
+  win.once('ready-to-show', showMainWindow);
+  // Some native Wayland sessions never paint a hidden window, so
+  // ready-to-show may not fire until the window has been shown once.
+  win.webContents.once('did-finish-load', () => {
+    setTimeout(showMainWindow, 200);
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('did-finish-load', () => {
     if (mainWindow === win) updateManager?.markWindowLoaded();
@@ -257,7 +287,10 @@ function createMainWindow(): BrowserWindow {
     }
   });
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      ownWindowBoundsCache = null;
+    }
     capture?.stop();
     disposeVoice();
   });
@@ -576,6 +609,9 @@ void app.whenReady().then(async () => {
       }
     },
     getExcludeRects: () => {
+      if (detectPlatformSession() === 'wayland') {
+        return ownWindowBoundsCache ? [ownWindowBoundsCache] : [];
+      }
       if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return [];
       try {
         return [mainWindow.getBounds()];

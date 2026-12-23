@@ -1,6 +1,7 @@
 import type { DesktopWindow } from '../shared/types';
 import { probeActiveWindow } from './accessibility';
 import { getActiveWindow as getActiveWindowX11 } from './desktop';
+import { getSwayActiveWindow } from './sway';
 
 export type PlatformSession = 'x11' | 'wayland' | 'fixture';
 
@@ -23,7 +24,11 @@ export function overlaySupportedForPlatform(): boolean {
 
 export async function getPlatformActiveWindow(): Promise<DesktopWindow | null> {
   const platform = detectPlatformSession();
-  if (platform === 'wayland') return probeActiveWindow();
+  if (platform === 'wayland') {
+    const swayWindow = await getSwayActiveWindow().catch(() => null);
+    if (swayWindow) return swayWindow;
+    return probeActiveWindow();
+  }
   if (platform === 'x11') return getActiveWindowX11();
   return null;
 }

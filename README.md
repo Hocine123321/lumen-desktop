@@ -10,6 +10,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - Two-view interface: a focused **Session** sidebar, a readable plan and transcript workspace, and a dedicated **Settings** area for providers and updates, with icons, keyboard tab navigation, responsive layout, and clear empty, loading, error, approval, and update states.
 - Live capture worker: `getDisplayMedia` with the XDG portal PipeWire path on Wayland and the Electron screen source on X11, change-detection metadata at 15–30 FPS (adaptive 30→20→12→8), bounded in-memory snapshots, coalesced preview frames, a single display-media worker retry before falling back, and a deterministic fixture or slower desktopCapturer fallback marked in the perception status.
 - Semantic targeting: a de-duplicated UI graph built from **accessibility first** (AT-SPI over D-Bus), **OCR fallback** (`tesseract`), and an optional vision adapter seam; active-window/app preference, enabled/focused/selected/checked state signals, and visible targets ranked and resolved to real screen bounds.
+- Native Wayland bridge: on Sway (when `SWAYSOCK` is available) Lumen reads window geometry and the focused window over sway's IPC, so GTK's window-relative accessibility extents are offset to screen coordinates for positioned or tiled windows and active-window preference works; other compositors fall back to AT-SPI's active state and screen-origin extents.
 - Transparent, always-on-top, click-through overlay with a highlight box and status pill (best-effort overlay positioning on native Wayland).
 - `xdotool` action driver on X11 and `ydotool` action driver on Wayland for clicks, typing, keys, and scrolling; fixture driver for deterministic CI tests.
 - Every driver step can be **verified** against fresh post-action frames: screen change (live snapshot diff), screen text, target text, target state (present, absent, enabled, disabled, focused, checked, unchecked), or window title; failed steps trigger a bounded automatic replan or a clear error.
@@ -181,7 +182,7 @@ Run the Wayland e2e under a D-Bus session (`dbus-run-session -- bash scripts/run
 
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers live capture metrics, OCR/AT-SPI targeting of Tk and GTK targets, read-only and dry-run safety checks, approval approve and deny paths, a real GTK dialog click, `xdotool` clicks and typing, DOM verification of the scratch field, and an automatic replan after a missing target. A separate Wayland job runs headless sway with the XDG desktop portal, PipeWire, `seatd`/libinput, GTK toolkit accessibility, `tesseract-ocr`, and `ydotool` to verify native capture and input.
+- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers live capture metrics, OCR/AT-SPI targeting of Tk and GTK targets, read-only and dry-run safety checks, approval approve and deny paths, a real GTK dialog click, `xdotool` clicks and typing, DOM verification of the scratch field, and an automatic replan after a missing target. A separate Wayland job runs headless sway with the XDG desktop portal, PipeWire, `seatd`/libinput, GTK toolkit accessibility, `tesseract-ocr`, and `ydotool` to verify native capture and input, including an accessibility-targeted click on a tiled, positioned GTK window beside Lumen's own window.
 - `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes, signs them with checksums and provenance, attests build provenance, and uploads them as workflow artifacts.
 - `.github/workflows/release.yml` runs on every push to `main` and on `v*` tags. For each new main commit it bumps the minor version with `scripts/next-release-version.mjs`, commits the package version, verifies the tag/version, builds, signs, attests, publishes a GitHub Release (pre-releases for beta tags), and publishes the channel feed. Automatic per-commit releases are live; the latest is on the repository's Releases page.
 - `.github/workflows/channel.yml` manually publishes or rolls back a stable/beta channel at a chosen rollout percentage.
@@ -190,7 +191,7 @@ GitHub Actions:
 ## Known limitations (on purpose)
 
 - Linux x64 only; no Windows/macOS/arm64 build yet. Native Wayland capture uses the XDG desktop portal and PipeWire with ydotool input; overlay positioning is best-effort on Wayland. X11/XWayland uses xdotool.
-- On native Wayland, GTK reports AT-SPI extents relative to the target window (Wayland exposes no global window position), so accessibility-derived click coordinates assume the target sits at the screen origin or fall back to OCR bounds; active-window preference depends on the toolkit reporting AT-SPI's active state and is best-effort on Wayland; ydotool absolute pointer moves also assume compositor pointer acceleration is disabled (flat profile), as ydotool itself recommends.
+- On native Wayland, GTK reports AT-SPI extents relative to the target window (Wayland exposes no global window position). On Sway, Lumen offsets them using the window geometry from `SWAYSOCK`; on other compositors accessibility click coordinates assume the target sits at the screen origin (OCR bounds remain screen-space), and active-window preference relies on AT-SPI's active state. ydotool absolute pointer moves assume compositor pointer acceleration is disabled (flat profile), as ydotool itself recommends.
 - Capture metadata targets 15–30 FPS (adaptive downshift) with at most two full snapshots in memory; the renderer preview is coalesced rather than a 60 FPS video stream, and the desktopCapturer fallback is slower and marked degraded. Only the primary display is supported; multi-monitor selection is deferred.
 - Accessibility coverage depends on the target app exposing AT-SPI; apps without it fall back to OCR.
 - OCR is line-level text recognition via `tesseract`; it is not a vision model and may miss small or stylized controls. The vision grounding adapter seam is present but no vision model is configured yet.
@@ -213,18 +214,18 @@ GitHub Actions:
 - `src/main/actions.ts` — semantic action execution and verification.
 - `src/main/updateManager.ts` — signed update checks, staged rollout, install/rollback, and post-update health checks.
 - `src/main/liveCapture.ts` — live capture worker lifecycle, bounded snapshots, change sequence, perception state, and fallbacks.
-- `src/main/platform.ts` / `driver/ydotool.ts` — session detection, active-window provider, and Wayland input driver.
+- `src/main/platform.ts` / `sway.ts` / `driver/ydotool.ts` — session detection, active-window provider (xdotool on X11, sway IPC on Wayland), and Wayland input driver.
 - `src/main/voice.ts` — Gemini Live 1 WebSocket session, setup payload, and server message normalization.
 - `src/renderer/src/captureWorker.ts` / `capture.html` — hidden getDisplayMedia capture worker and PipeWire/X11 frame loop.
 - `src/renderer/src/voiceAudio.ts` / `voiceEngine.ts` — PCM conversion, transcript accumulation, microphone capture, VAD barge-in, and audio playback.
-- `src/shared/` — types, schemas, state machine, policy, target helpers, UI graph, frame diff, control-loop policy, target-state verification, scripted provider, planner prompts (including replan), Gemini/OpenCode/custom adapters, update helpers, AT-SPI role mapping.
+- `src/shared/` — types, schemas, state machine, policy, target helpers, UI graph, frame diff, control-loop policy, target-state verification, scripted provider, planner prompts (including replan), Gemini/OpenCode/custom adapters, update helpers, AT-SPI role mapping, Wayland compositor geometry alignment.
 - `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
 - `scripts/next-release-version.mjs` — automatic minor-version bump for per-commit releases.
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI, icons, and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
-- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, update manager, release signing scripts, policy, state machine, providers, helpers).
+- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, Wayland geometry alignment, update manager, release signing scripts, policy, state machine, providers, helpers).
 - `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, missing-key voice steering, signed update install/rollback flow).
 - `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real live capture metrics, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing, automatic replan).
 - `tests/e2e-wayland/` / `scripts/run-wayland-e2e.sh` — Playwright Electron native Wayland test under headless sway + xdg-desktop-portal-wlr + PipeWire + ydotool.

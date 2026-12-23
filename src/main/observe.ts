@@ -8,11 +8,13 @@ import type {
 } from '../shared/types';
 import { truncate } from '../shared/targets';
 import { buildUiGraph } from '../shared/uiGraph';
+import { alignWaylandTargets } from '../shared/wayland';
 import { observeAccessibility } from './accessibility';
 import { captureScreenshot } from './desktop';
 import type { CaptureAccess, SnapshotFrame } from './liveCapture';
 import { ocrCrop, ocrImage } from './ocr';
 import { detectPlatformSession, getPlatformActiveWindow } from './platform';
+import { getSwayActiveWindow, getSwayWindows } from './sway';
 
 const CACHE_MS = 250;
 const FIXTURE_BOUNDS: Rect = { x: 0, y: 0, width: 960, height: 540 };
@@ -140,9 +142,16 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   const display = screen.getPrimaryDisplay().bounds;
   const platform = detectPlatformSession();
   const activePromise =
-    platform === 'x11' ? getPlatformActiveWindow().catch(() => null) : Promise.resolve(null);
+    platform === 'x11'
+      ? getPlatformActiveWindow().catch(() => null)
+      : platform === 'wayland'
+        ? getSwayActiveWindow().catch(() => null)
+        : Promise.resolve(null);
   const shotPromise = currentSnapshot(options);
-  const [activeWindowFromX11, shotOutcome] = await Promise.all([activePromise, shotPromise]);
+  const [activeWindowFromCompositor, shotOutcome] = await Promise.all([
+    activePromise,
+    shotPromise
+  ]);
 
   const budgets =
     profile === 'fast'
@@ -153,7 +162,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     // Lumen's own processes are excluded by PID; name-based exclusion would
     // also hide unrelated Electron apps whose AT-SPI application name is "electron".
     excludeApps: [],
-    activePid: activeWindowFromX11?.pid ?? null,
+    activePid: activeWindowFromCompositor?.pid ?? null,
     timeBudgetMs: budgets.timeBudgetMs,
     maxNodes: budgets.maxNodes,
     maxTargets: budgets.maxTargets
@@ -164,7 +173,14 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       : Promise.resolve<null>(null);
   const [accessibility, fullOcrInitial] = await Promise.all([accessibilityPromise, fullOcrPromise]);
   const accessedActiveWindow = accessibility.activeWindow ?? null;
-  const activeWindow = (activeWindowFromX11 ?? accessedActiveWindow) as DesktopWindow | null;
+  const activeWindow = (activeWindowFromCompositor ?? accessedActiveWindow) as DesktopWindow | null;
+  let accessibilityTargets = accessibility.targets;
+  if (platform === 'wayland' && accessibilityTargets.length > 0) {
+    const swayWindows = await getSwayWindows().catch(() => []);
+    if (swayWindows.length > 0) {
+      accessibilityTargets = alignWaylandTargets(accessibilityTargets, swayWindows);
+    }
+  }
 
   const notices: string[] = [];
   if (!shotOutcome.ok) {
@@ -254,7 +270,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   const scratchBounds: Rect = options.excludeRect ?? fallbackScratchBounds(display);
   const scratch = scratchResolvedTarget(scratchBounds);
   const targets = buildUiGraph({
-    accessibility: accessibility.targets,
+    accessibility: accessibilityTargets,
     ocr: ocrTargets,
     activeWindow,
     scratch,

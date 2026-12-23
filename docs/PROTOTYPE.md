@@ -6,7 +6,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 
 - [x] Electron app runs on Linux x64 with X11/XWayland or native Wayland (`--ozone-platform` selected from the session; `LUMEN_FORCE_X11=1` forces X11).
 - [x] Live capture worker using `getDisplayMedia` (XDG desktop portal PipeWire on Wayland, Electron screen source on X11): 15–30 FPS change metadata with adaptive downshift, bounded in-memory snapshots, coalesced preview, one worker retry before fallback, fixture fallback, and a slower degraded desktopCapturer fallback.
-- [x] Semantic observation: active window via `xdotool` on X11 (AT-SPI's active state on Wayland when the toolkit reports it, best-effort), accessibility targets and state signals via AT-SPI over D-Bus, OCR fallback via `tesseract` TSV parsing, and a de-duplicated active-window-aware UI graph.
+- [x] Semantic observation: active window via `xdotool` on X11 or sway's IPC on Wayland (AT-SPI active-state fallback); GTK's window-relative Wayland accessibility extents are offset by sway window geometry when available; accessibility targets and state signals via AT-SPI over D-Bus, OCR fallback via `tesseract` TSV parsing, and a de-duplicated active-window-aware UI graph.
 - [x] Accessibility-first target resolution with OCR fallback, an optional vision adapter seam, resolution retries, disabled-target waits, ambiguity/alternative reporting, and confidence scoring.
 - [x] Transparent click-through overlay with highlight rectangle and status pill (best-effort positioning on Wayland).
 - [x] Real `xdotool` (X11) and `ydotool` (Wayland) clicks, typing, keys, and scrolling; fixture driver for deterministic tests.
@@ -22,7 +22,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Redesigned UI/UX: focused Session sidebar, readable plan and transcript workspace, dedicated Settings area for providers and updates, icons, keyboard-accessible tabs, responsive layout, and improved visual hierarchy, typography, form, loading, empty, error, approval, and update states.
 - [x] Stop button, Esc-twice stop (window focused), global shortcut path.
 - [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (live perception metrics, OCR/AT-SPI targeting of Tk and GTK targets, `xdotool` clicks/typing, approval, scratch DOM verification, automatic replan).
-- [x] Native Wayland e2e under headless sway + xdg-desktop-portal-wlr + PipeWire + ydotool: live PipeWire capture and GTK Wayland target click.
+- [x] Native Wayland e2e under headless sway + xdg-desktop-portal-wlr + PipeWire + ydotool: live PipeWire capture and an accessibility-targeted click on a tiled, positioned GTK Wayland window beside Lumen's own window.
 - [x] GitHub Actions Linux x64 AppImage and `.deb` artifacts with checksums.
 
 ## CI acceptance
@@ -34,7 +34,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - `pnpm build`
 - `xvfb-run -a pnpm test:e2e` (Playwright Electron, fixture capture/driver, scripted provider)
 - Real X11 e2e under Xvfb (1920×1080) + openbox + `dbus-run-session`, with `tesseract-ocr`, `python3-tk` (test target window), `at-spi2-core`, and `xdotool`
-- Wayland e2e under headless sway (`WLR_BACKENDS=headless,libinput`) + `seatd` + `xdg-desktop-portal-wlr` + PipeWire/WirePlumber + `ydotool`, with `tesseract-ocr`, GTK toolkit accessibility enabled, and a GTK Wayland target
+- Wayland e2e under headless sway (`WLR_BACKENDS=headless,libinput`) + `seatd` + `xdg-desktop-portal-wlr` + PipeWire/WirePlumber + `ydotool`, with `tesseract-ocr`, GTK toolkit accessibility enabled, Lumen's own window mapped, and a GTK Wayland target tiled at a screen offset
 
 `.github/workflows/release.yml` must upload:
 
@@ -70,7 +70,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 
 ## Known limitations to carry into Plan 2
 
-- Linux x64 only; cross-platform builds are still deferred. Native Wayland capture uses the XDG desktop portal + PipeWire with `ydotool`; overlay positioning on Wayland is best-effort. Wayland has no global window position, so GTK's AT-SPI extents are window-relative and accessibility-derived click coordinates assume a target at the screen origin (or fall back to OCR bounds), and ydotool absolute moves assume flat pointer acceleration.
+- Linux x64 only; cross-platform builds are still deferred. Native Wayland capture uses the XDG desktop portal + PipeWire with `ydotool`; overlay positioning on Wayland is best-effort. On Sway (`SWAYSOCK` set), Lumen gets real window geometry and the focused window over sway's IPC and offsets GTK's window-relative AT-SPI extents; other Wayland compositors lack global window positions, so accessibility click coordinates assume a target at the screen origin (OCR bounds stay in screen space) and active-window detection relies on AT-SPI's active state. ydotool absolute moves assume flat pointer acceleration. Lumen shows its own window via a load fallback because a hidden Wayland window may never fire `ready-to-show`.
 - Live capture runs at 15–30 FPS for change metadata with adaptive downshift and bounded in-memory snapshots; the preview is coalesced and the desktopCapturer fallback is slower/degraded. Only the primary display is supported.
 - Accessibility depends on target apps exposing AT-SPI; OCR fallback is line-level, not a vision model. The vision grounding adapter seam is present but no vision model is configured.
 - Verification is bounded (live snapshot diff, OCR, target state, window title); invisible changes may report unverified.
