@@ -1,0 +1,165 @@
+import {
+  test,
+  expect,
+  _electron as electron,
+  type ElectronApplication,
+  type Page
+} from '@playwright/test';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+let app: ElectronApplication;
+let page: Page;
+let atspiScript = '';
+const children: ChildProcess[] = [];
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function childExit(child: ChildProcess): Promise<number | null> {
+  return new Promise<number | null>((resolve) => {
+    let settled = false;
+    const finish = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      resolve(code);
+    };
+    child.once('exit', (code) => finish(code));
+    child.once('error', () => finish(null));
+  });
+}
+
+async function focusTargetWindow(title: string): Promise<void> {
+  const end = Date.now() + 8000;
+  while (Date.now() < end) {
+    try {
+      await execFileAsync('swaymsg', [`[title="${title}"] focus`], { timeout: 3000 });
+      return;
+    } catch {
+      await wait(200);
+    }
+  }
+}
+
+function spawnWaylandTarget(): { child: ChildProcess; exit: Promise<number | null> } {
+  const env = { ...process.env, GDK_BACKEND: 'wayland' };
+  delete env.NO_AT_BRIDGE;
+  env.GTK_MODULES = env.GTK_MODULES ? `${env.GTK_MODULES}:atk-bridge` : 'atk-bridge';
+  const child = spawn('python3', [atspiScript], { stdio: 'ignore', env });
+  children.push(child);
+  return { child, exit: childExit(child) };
+}
+
+async function expectExit(exitPromise: Promise<number | null>, expectedCode: number): Promise<void> {
+  const result = await Promise.race([
+    exitPromise,
+    wait(8000).then(() => 'timeout' as const)
+  ]);
+  expect(result).toBe(expectedCode);
+}
+
+test.describe.serial('Lumen native Wayland session', () => {
+  test.beforeAll(async () => {
+    atspiScript = path.join(tmpdir(), `lumen-wayland-target-${process.pid}.py`);
+    writeFileSync(
+      atspiScript,
+      [
+        'import gi',
+        'gi.require_version("Gtk", "3.0")',
+        'from gi.repository import Gtk',
+        '',
+        'class WaylandTarget(Gtk.Window):',
+        '    def __init__(self):',
+        '        super().__init__(title="Lumen Wayland target")',
+        '        self.set_default_size(360, 160)',
+        '        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)',
+        '        box.set_border_width(24)',
+        '        self.add(box)',
+        '        label = Gtk.Label(label="Lumen Wayland target")',
+        '        box.pack_start(label, False, False, 0)',
+        '        button = Gtk.Button(label="OK")',
+        '        button.connect("clicked", self.on_ok)',
+        '        box.pack_start(button, False, False, 0)',
+        '        self.connect("destroy", Gtk.main_quit)',
+        '        self.show_all()',
+        '    def on_ok(self, _button):',
+        '        Gtk.main_quit()',
+        '',
+        'window = WaylandTarget()',
+        'Gtk.main()',
+        ''
+      ].join('\n')
+    );
+
+    if (!process.env.WAYLAND_DISPLAY) {
+      throw new Error('WAYLAND_DISPLAY is required for the Wayland e2e run.');
+    }
+    if (!process.env.YDOTOOL_SOCKET) {
+      throw new Error('YDOTOOL_SOCKET is required for the Wayland e2e run.');
+    }
+
+    app = await electron.launch({
+      args: ['--no-sandbox', '.'],
+      env: {
+        ...process.env,
+        LUMEN_E2E: '1',
+        LUMEN_PLATFORM: 'wayland',
+        LUMEN_CAPTURE: 'screen',
+        LUMEN_DRIVER: 'ydotool',
+        LUMEN_PROVIDER: 'scripted',
+        LUMEN_DISABLE_GLOBAL_SHORTCUTS: '1',
+        LUMEN_UPDATE_DISABLED: '1',
+        LUMEN_USER_DATA_DIR: mkdtempSync(path.join(tmpdir(), 'lumen-wayland-e2e-')),
+        LIBGL_ALWAYS_SOFTWARE: '1',
+        GEMINI_API_KEY: ''
+      }
+    });
+    page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    await expect(page.getByTestId('status')).toHaveText(/idle/i);
+    await expect(page.getByTestId('show-me')).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('mode-select').selectOption('drive');
+  });
+
+  test.afterAll(async () => {
+    for (const child of children) {
+      try {
+        child.kill();
+      } catch {
+        // Already exited.
+      }
+    }
+    await app?.close();
+  });
+
+  test('captures the Wayland desktop through the PipeWire portal', async () => {
+    await page.getByTestId('start-capture').click();
+    await expect(page.getByTestId('capture-mode')).toHaveText('screen', { timeout: 25_000 });
+    await expect(page.getByTestId('capture-preview')).toBeVisible();
+    await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
+    await expect(page.getByTestId('perception-status')).toContainText('wayland');
+    await expect(page.getByTestId('perception-status')).toContainText('display-media');
+    await expect(page.getByTestId('perception-status')).toContainText('FPS');
+  });
+
+  test('targets and clicks a GTK Wayland window with ydotool', async () => {
+    test.setTimeout(90_000);
+    const { exit } = spawnWaylandTarget();
+    await wait(1800);
+    await focusTargetWindow('Lumen Wayland target');
+    await wait(400);
+    await page.getByTestId('request-input').fill('Click OK');
+    await page.getByTestId('plan-run').click();
+    await expectExit(exit, 0);
+    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    const log = page.getByTestId('action-log');
+    await expect(log).toContainText('ydotool click on "OK"');
+    await expect(page.getByTestId('observation')).toContainText('Lumen Wayland target');
+  });
+});

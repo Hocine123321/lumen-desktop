@@ -40,6 +40,7 @@ describe('shared target helpers', () => {
     ).toContain('target text "hello" appears');
     expect(sourceLabel('ocr')).toBe('OCR');
     expect(sourceLabel('accessibility')).toBe('accessibility');
+    expect(sourceLabel('vision')).toBe('vision');
     expect(truncate('abcdef', 5)).toBe('ab...');
   });
 });

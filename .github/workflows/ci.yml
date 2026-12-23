@@ -58,3 +58,41 @@ jobs:
             test-results-x11
           if-no-files-found: ignore
           retention-days: 7
+
+  wayland:
+    name: Wayland headless capture and ydotool e2e
+    if: github.repository == 'Hocine123321/lumen-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install Wayland, portal, PipeWire, and ydotool dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            xvfb openbox libgtk-3-0 libnss3 libasound2t64 libgbm1 \
+            libxss1 libxtst6 libatspi2.0-0 libuuid1 libsecret-1-0 \
+            libnotify4 xdg-utils at-spi2-core dbus-x11 python3-tk \
+            python3-gi gir1.2-gtk-3.0 gsettings-desktop-schemas \
+            sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber ydotool
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - name: Electron e2e under headless sway, PipeWire portal, and ydotool
+        run: |
+          sudo modprobe uinput || true
+          sudo chmod 666 /dev/uinput || true
+          dbus-run-session -- bash scripts/run-wayland-e2e.sh
+      - name: Upload Wayland e2e results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lumen-wayland-e2e-results
+          path: test-results-wayland
+          if-no-files-found: ignore
+          retention-days: 7

@@ -71,4 +71,38 @@ describe('session state machine', () => {
     state = sessionReducer(state, { type: 'SET_MODE', mode: 'drive' });
     expect(state.mode).toBe('read-only');
   });
+
+  it('moves through replanning and stops cleanly from replanning', () => {
+    let state = createInitialSession('drive');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('show-me') });
+    expect(state.status).toBe('executing');
+    const revised = getScriptedPlan('approval');
+    state = sessionReducer(state, { type: 'START_REPLAN' });
+    expect(state.status).toBe('replanning');
+    expect(state.error).toBeNull();
+    state = sessionReducer(state, { type: 'REPLAN_RECEIVED', plan: revised });
+    expect(state.status).toBe('awaiting_approval');
+    expect(state.plan?.title).toBe(revised.title);
+    expect(state.stepIndex).toBe(0);
+    expect(state.approved).toBe(false);
+
+    state = sessionReducer(state, { type: 'APPROVE' });
+    expect(state.status).toBe('executing');
+    state = sessionReducer(state, { type: 'START_REPLAN' });
+    expect(state.status).toBe('replanning');
+    state = sessionReducer(state, { type: 'STOP' });
+    expect(state.status).toBe('stopped');
+    expect(state.plan).toBeNull();
+  });
+
+  it('executes a replanned plan without approval in read-only mode', () => {
+    let state = createInitialSession('read-only');
+    state = sessionReducer(state, { type: 'START_LISTENING' });
+    state = sessionReducer(state, { type: 'PLAN_RECEIVED', plan: getScriptedPlan('show-me') });
+    state = sessionReducer(state, { type: 'START_REPLAN' });
+    state = sessionReducer(state, { type: 'REPLAN_RECEIVED', plan: getScriptedPlan('approval') });
+    expect(state.status).toBe('executing');
+    expect(state.approved).toBe(false);
+  });
 });

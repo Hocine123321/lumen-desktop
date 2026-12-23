@@ -1,12 +1,13 @@
 import { DEFAULT_OPENCODE_MODEL, OPENCODE_CHAT_ENDPOINT, OPENCODE_MODELS_ENDPOINT } from './opencode';
-import { buildPlannerPrompt } from './plannerPrompt';
+import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
 import { generatedPlanSchema } from './schemas';
-import type { DesktopObservation, OpenCodeModel, Plan } from './types';
+import type { DesktopObservation, OpenCodeModel, Plan, ReplanContext } from './types';
 
 export interface OpenCodePlanRequest {
   apiKey: string;
   prompt: string;
   observation: DesktopObservation;
+  replan?: ReplanContext;
   model?: string;
   fetchImpl?: typeof fetch;
 }
@@ -81,6 +82,7 @@ export async function requestOpenCodePlan({
   apiKey,
   prompt,
   observation,
+  replan,
   model = DEFAULT_OPENCODE_MODEL,
   fetchImpl = fetch
 }: OpenCodePlanRequest): Promise<Plan> {
@@ -89,7 +91,7 @@ export async function requestOpenCodePlan({
     throw new Error('OpenCode API key is required for the live provider.');
   }
   const requestPrompt = prompt.trim();
-  if (!requestPrompt) {
+  if (!requestPrompt && !replan) {
     throw new Error('Enter a request before planning the desktop session.');
   }
   const modelId = model.trim();
@@ -97,7 +99,9 @@ export async function requestOpenCodePlan({
     throw new Error('Enter an OpenCode model ID before planning.');
   }
 
-  const instructions = buildPlannerPrompt(requestPrompt, observation);
+  const instructions = replan
+    ? buildReplanPrompt(requestPrompt, observation, replan)
+    : buildPlannerPrompt(requestPrompt, observation);
   const response = await fetchImpl(OPENCODE_CHAT_ENDPOINT, {
     method: 'POST',
     headers: {

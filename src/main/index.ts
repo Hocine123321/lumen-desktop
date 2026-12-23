@@ -1,11 +1,19 @@
-import { app, BrowserWindow, ipcMain, Menu, screen, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  ipcMain,
+  Menu,
+  screen,
+  session
+} from 'electron';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { CaptureService } from './capture';
 import { OverlayController } from './overlay';
 import { SettingsStore, defaultSettings } from './settings';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts';
 import { XdotoolDriver } from './driver/xdotool';
+import { YdotoolDriver } from './driver/ydotool';
 import { FixtureDriver } from './driver/fixture';
 import type { ComputerDriver } from './driver/types';
 import {
@@ -14,10 +22,17 @@ import {
   customProviderProfileSchema,
   overlayStateSchema,
   planStepSchema,
+  replanContextSchema,
   semanticTargetSchema,
   settingsSchema
 } from '../shared/schemas';
-import type { DesktopObservation, Settings } from '../shared/types';
+import type {
+  DesktopObservation,
+  LivePerceptionState,
+  ReplanContext,
+  SemanticTarget,
+  Settings
+} from '../shared/types';
 import { requestGeminiPlan } from '../shared/geminiProvider';
 import { listOpenCodeModels, requestOpenCodePlan } from '../shared/opencodeProvider';
 import { requestCustomProviderPlan, testCustomProvider } from '../shared/customProvider';
@@ -27,9 +42,17 @@ import { closeAccessibility } from './accessibility';
 import { observeDesktop, invalidateObservationCache, scratchResolvedTarget } from './observe';
 import { UpdateManager } from './updateManager';
 import { GEMINI_LIVE_WS_BASE, VoiceSession } from './voice';
+import { LiveCaptureService, type CaptureAccess } from './liveCapture';
+import { detectPlatformSession } from './platform';
 
+const nativeWayland =
+  process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY);
 if (process.platform === 'linux') {
-  app.commandLine.appendSwitch('ozone-platform', 'x11');
+  if (nativeWayland && process.env.LUMEN_FORCE_X11 !== '1') {
+    app.commandLine.appendSwitch('ozone-platform', 'wayland');
+  } else {
+    app.commandLine.appendSwitch('ozone-platform', 'x11');
+  }
   app.commandLine.appendSwitch('enable-transparent-visuals');
 }
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -47,7 +70,7 @@ if (process.env.LUMEN_USER_DATA_DIR) {
 
 let mainWindow: BrowserWindow | null = null;
 let overlay: OverlayController | null = null;
-let capture: CaptureService | null = null;
+let capture: LiveCaptureService | null = null;
 let settingsStore: SettingsStore | null = null;
 let updateManager: UpdateManager | null = null;
 let voiceSession: VoiceSession | null = null;
@@ -55,7 +78,31 @@ let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
 
 const xdotoolDriver = new XdotoolDriver();
+const ydotoolDriver = new YdotoolDriver();
 const fixtureDriver = new FixtureDriver();
+
+const idlePerceptionState: LivePerceptionState = {
+  status: 'idle',
+  backend: 'fixture',
+  platform: 'fixture',
+  fps: 0,
+  targetFps: 30,
+  frameAgeMs: 0,
+  droppedFrames: 0,
+  changeSequence: 0,
+  lastChangeAt: null,
+  lastFrameAt: null,
+  changeRatio: 0,
+  overlaySupported: false
+};
+
+const captureAccess: CaptureAccess = {
+  snapshot: async () => {
+    if (!capture) throw new Error('Capture service is not ready.');
+    return capture.snapshot();
+  },
+  state: () => capture?.state() ?? idlePerceptionState
+};
 
 function disposeVoice(): void {
   voiceSession?.stop();
@@ -71,7 +118,9 @@ function delay(ms: number): Promise<void> {
 }
 
 function isFixtureCapture(): boolean {
-  return process.env.LUMEN_CAPTURE === 'fixture' || !process.env.DISPLAY;
+  if (process.env.LUMEN_CAPTURE === 'fixture') return true;
+  if (process.env.LUMEN_CAPTURE === 'screen') return false;
+  return !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 }
 
 function applyEnvOverrides(settings: Settings): Settings {
@@ -89,14 +138,20 @@ function applyEnvOverrides(settings: Settings): Settings {
 
 async function resolveDriver(requested: Settings['driver']): Promise<ComputerDriver> {
   const forceFixture = process.env.LUMEN_DRIVER === 'fixture';
-  const wantXdotool =
-    !forceFixture &&
-    (requested === 'xdotool' || (requested === 'auto' && process.env.LUMEN_DRIVER !== 'fixture'));
+  if (forceFixture) return fixtureDriver;
+  if (requested === 'fixture') return fixtureDriver;
+  const platform = detectPlatformSession();
+  const wantYdotool = requested === 'ydotool' || (requested === 'auto' && platform === 'wayland');
+  if (wantYdotool && (await ydotoolDriver.isAvailable())) return ydotoolDriver;
+  const wantXdotool = requested === 'xdotool' || requested === 'auto';
   if (wantXdotool && (await xdotoolDriver.isAvailable())) return xdotoolDriver;
   return fixtureDriver;
 }
 
-async function observeForApp(): Promise<DesktopObservation> {
+async function observeForApp(options: {
+  profile?: 'full' | 'fast';
+  targetHint?: SemanticTarget | null;
+} = {}): Promise<DesktopObservation> {
   const fixture = isFixtureCapture();
   const excludeRect =
     !fixture && mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
@@ -109,7 +164,10 @@ async function observeForApp(): Promise<DesktopObservation> {
   return observeDesktop({
     fixture,
     excludeRect,
-    excludePids: [...excludePids]
+    excludePids: [...excludePids],
+    capture: capture ?? undefined,
+    profile: options.profile,
+    targetHint: options.targetHint ?? null
   });
 }
 
@@ -126,7 +184,8 @@ const actionExecutor = new ActionExecutor({
   observe: observeForApp,
   invalidateObservation: invalidateObservationCache,
   focusScratch,
-  scratchTarget: scratchTargetForApp
+  scratchTarget: scratchTargetForApp,
+  capture: () => captureAccess
 });
 
 function updateTargetPath(): string | null {
@@ -244,6 +303,12 @@ function registerIpc(): void {
     return { ok: true };
   });
 
+  ipcMain.handle('perception:state', async () => capture?.state() ?? idlePerceptionState);
+
+  ipcMain.handle('action:cancel', async () => {
+    actionExecutor.cancelCurrent();
+  });
+
   ipcMain.handle('overlay:update', async (_event, input: unknown) => {
     const state = overlayStateSchema.parse(input);
     await overlay?.update(state);
@@ -279,20 +344,36 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('provider:gemini', async (_event, input: unknown) => {
-    const record = (input ?? {}) as { prompt?: unknown; observation?: unknown };
+    const record = (input ?? {}) as {
+      prompt?: unknown;
+      observation?: unknown;
+      replan?: unknown;
+    };
     const prompt = typeof record.prompt === 'string' ? record.prompt : '';
     const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
+    const replan =
+      record.replan === null || record.replan === undefined
+        ? undefined
+        : (replanContextSchema.parse(record.replan) as ReplanContext);
     const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
-    return requestGeminiPlan({ apiKey, prompt, observation });
+    return requestGeminiPlan({ apiKey, prompt, observation, replan });
   });
 
   ipcMain.handle('provider:opencode', async (_event, input: unknown) => {
-    const record = (input ?? {}) as { prompt?: unknown; observation?: unknown };
+    const record = (input ?? {}) as {
+      prompt?: unknown;
+      observation?: unknown;
+      replan?: unknown;
+    };
     const prompt = typeof record.prompt === 'string' ? record.prompt : '';
     const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
+    const replan =
+      record.replan === null || record.replan === undefined
+        ? undefined
+        : (replanContextSchema.parse(record.replan) as ReplanContext);
     const apiKey = currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
     const model = currentSettings.opencodeModel;
-    return requestOpenCodePlan({ apiKey, prompt, observation, model });
+    return requestOpenCodePlan({ apiKey, prompt, observation, replan, model });
   });
 
   ipcMain.handle('opencode:models', async (_event, input: unknown) => {
@@ -308,11 +389,16 @@ function registerIpc(): void {
       profile?: unknown;
       prompt?: unknown;
       observation?: unknown;
+      replan?: unknown;
     };
     const profile = customProviderProfileSchema.parse(record.profile);
     const prompt = typeof record.prompt === 'string' ? record.prompt : '';
     const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
-    return requestCustomProviderPlan({ profile, prompt, observation });
+    const replan =
+      record.replan === null || record.replan === undefined
+        ? undefined
+        : (replanContextSchema.parse(record.replan) as ReplanContext);
+    return requestCustomProviderPlan({ profile, prompt, observation, replan });
   });
 
   ipcMain.handle('custom:test', async (_event, input: unknown) => {
@@ -401,6 +487,27 @@ void app.whenReady().then(async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     return webContents === null || webContents === mainWindow.webContents;
   });
+  session.defaultSession.setDisplayMediaRequestHandler(
+    async (_request, callback) => {
+      try {
+        const display = screen.getPrimaryDisplay();
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 0, height: 0 }
+        });
+        const source =
+          sources.find((entry) => entry.display_id === String(display.id)) ?? sources[0];
+        if (source) {
+          callback({ video: source });
+        } else {
+          callback(null);
+        }
+      } catch {
+        callback(null);
+      }
+    },
+    { useSystemPicker: true }
+  );
   settingsStore = new SettingsStore();
   currentSettings = applyEnvOverrides(await settingsStore.load());
   updateManager = new UpdateManager({
@@ -425,8 +532,26 @@ void app.whenReady().then(async () => {
     return;
   }
   mainWindow = createMainWindow();
-  capture = new CaptureService((frame) => {
-    mainWindow?.webContents.send('capture:frame', frame);
+  capture = new LiveCaptureService({
+    preloadPath: preloadPath(),
+    onPreview: (frame) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('capture:frame', frame);
+      }
+    },
+    onState: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('perception:state', state);
+      }
+    },
+    getExcludeRects: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return [];
+      try {
+        return [mainWindow.getBounds()];
+      } catch {
+        return [];
+      }
+    }
   });
   overlay = new OverlayController(preloadPath());
   registerIpc();
@@ -457,7 +582,8 @@ app.on('before-quit', () => {
   }
   updateManager?.dispose();
   disposeVoice();
-  capture?.stop();
+  capture?.dispose();
+  capture = null;
   overlay?.dispose();
   unregisterShortcuts();
   closeAccessibility();

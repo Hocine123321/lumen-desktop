@@ -1,5 +1,5 @@
 import { Message, sessionBus, type MessageBus } from 'dbus-next';
-import type { Rect, ResolvedTarget } from '../shared/types';
+import type { DesktopWindow, Rect, ResolvedTarget } from '../shared/types';
 import { mapAtspiRole } from '../shared/atspi';
 import { normalizeText, truncate } from '../shared/targets';
 
@@ -12,9 +12,18 @@ const A11Y_BUS_PATH = '/org/a11y/bus';
 const REGISTRY_SERVICE = 'org.a11y.atspi.Registry';
 const REGISTRY_PATH = '/org/a11y/atspi/accessible/root';
 
+const STATE_ACTIVE = 1;
+const STATE_CHECKED = 4;
+const STATE_DEFUNCT = 6;
+const STATE_EDITABLE = 7;
+const STATE_ENABLED = 8;
+const STATE_FOCUSED = 12;
+const STATE_SELECTED = 23;
 const STATE_SHOWING = 25;
+const STATE_STALE = 27;
 const STATE_VISIBLE = 30;
 const BUS_COOLDOWN_MS = 15_000;
+const ACTIVE_CACHE_MS = 1200;
 
 export interface AccessibilityOptions {
   excludePids?: number[];
@@ -28,6 +37,7 @@ export interface AccessibilityOptions {
 export interface AccessibilityResult {
   status: 'ready' | 'unavailable' | 'empty';
   targets: ResolvedTarget[];
+  activeWindow?: DesktopWindow | null;
   notice?: string;
 }
 
@@ -36,6 +46,7 @@ let a11yBus: MessageBus | null = null;
 let a11yAddress: string | null = null;
 let cooldownUntil = 0;
 let cooldownNotice = '';
+let activeWindowCache: { at: number; window: DesktopWindow | null } | null = null;
 
 const LEAF_ROLES = new Set([
   'push button',
@@ -322,6 +333,66 @@ interface QueueItem {
   windowName?: string;
 }
 
+async function discoverActiveWindow(
+  bus: MessageBus,
+  appInfos: AppInfo[],
+  rootCache: Map<string, Array<[string, string]>>
+): Promise<{ activeWindow: DesktopWindow | null; activeDest: string | null }> {
+  if (activeWindowCache && Date.now() - activeWindowCache.at <= ACTIVE_CACHE_MS) {
+    const cachedWindow = activeWindowCache.window;
+    const activeDest = cachedWindow?.pid
+      ? appInfos.find((app) => app.pid === cachedWindow.pid)?.dest ?? null
+      : null;
+    return { activeWindow: cachedWindow, activeDest };
+  }
+  const limitedApps = appInfos.slice(0, 6);
+  const roots = await Promise.all(
+    limitedApps.map(async (app) => {
+      const children = await readChildren(bus, app.dest, app.path);
+      rootCache.set(app.dest, children);
+      return { app, children: children.slice(0, 3) };
+    })
+  );
+  const checks = roots.flatMap(({ app, children }) =>
+    children.map(async ([dest, path]) => {
+      const [roleRaw, states] = await Promise.all([
+        readRoleName(bus, dest, path),
+        readStates(bus, dest, path)
+      ]);
+      return { app, dest, path, roleRaw, states };
+    })
+  );
+  const results = await Promise.all(checks);
+  for (const entry of results) {
+    if (mapAtspiRole(entry.roleRaw) !== 'window') continue;
+    if (!entry.states.includes(STATE_ACTIVE)) continue;
+    const [name, bounds] = await Promise.all([
+      readStringProperty(bus, entry.dest, entry.path, ACCESSIBLE, 'Name'),
+      readExtents(bus, entry.dest, entry.path)
+    ]);
+    if (!bounds) continue;
+    const window: DesktopWindow = {
+      id: `${entry.dest}:${entry.path}`,
+      pid: entry.app.pid,
+      title: name || 'Untitled window',
+      app: entry.app.appName || 'Unknown app',
+      bounds
+    };
+    activeWindowCache = { at: Date.now(), window };
+    return { activeWindow: window, activeDest: entry.app.dest };
+  }
+  activeWindowCache = { at: Date.now(), window: null };
+  return { activeWindow: null, activeDest: null };
+}
+
+export async function probeActiveWindow(): Promise<DesktopWindow | null> {
+  if (activeWindowCache && Date.now() - activeWindowCache.at <= ACTIVE_CACHE_MS) {
+    return activeWindowCache.window;
+  }
+  const result = await observeAccessibility({ timeBudgetMs: 700, maxNodes: 120, maxTargets: 12 });
+  return result.activeWindow ?? null;
+}
+
 export async function observeAccessibility(
   options: AccessibilityOptions = {}
 ): Promise<AccessibilityResult> {
@@ -404,6 +475,19 @@ export async function observeAccessibility(
   const visited = new Set<string>();
   let visitedNodes = 0;
   let truncated = false;
+  let activeWindow: DesktopWindow | null = activeWindowCache?.window ?? null;
+  let activeDest: string | null = null;
+  const rootCache = new Map<string, Array<[string, string]>>();
+  if (activePid === null) {
+    const discovered = await discoverActiveWindow(bus, appInfos, rootCache);
+    activeWindow = discovered.activeWindow;
+    activeDest = discovered.activeDest;
+    if (activeDest) {
+      appInfos.sort((a, b) =>
+        a.dest === activeDest ? -1 : b.dest === activeDest ? 1 : 0
+      );
+    }
+  }
 
   for (const app of appInfos) {
     if (targets.length >= maxTargets || Date.now() - started > timeBudgetMs) {
@@ -411,7 +495,7 @@ export async function observeAccessibility(
       break;
     }
     const appLabel = app.appName || 'Unknown app';
-    const rootChildren = await readChildren(bus, app.dest, app.path);
+    const rootChildren = rootCache.get(app.dest) ?? (await readChildren(bus, app.dest, app.path));
     const queue: QueueItem[] = rootChildren.map(([dest, path]) => ({
       dest,
       path,
@@ -449,6 +533,7 @@ export async function observeAccessibility(
         readStates(bus, item.dest, item.path),
         readExtents(bus, item.dest, item.path)
       ]);
+      if (states.includes(STATE_DEFUNCT) || states.includes(STATE_STALE)) continue;
       const semanticRole = mapAtspiRole(roleRaw);
       const showing = states.includes(STATE_SHOWING);
       const visible = states.includes(STATE_VISIBLE);
@@ -456,8 +541,23 @@ export async function observeAccessibility(
         semanticRole === 'window' && nameValue ? truncate(nameValue, 160) : item.windowName;
       const label = nameValue || descValue;
 
+      if (semanticRole === 'window' && states.includes(STATE_ACTIVE) && bounds) {
+        const detected: DesktopWindow = {
+          id: `${item.dest}:${item.path}`,
+          pid: app.pid,
+          title: nameValue || 'Untitled window',
+          app: appLabel,
+          bounds
+        };
+        if (!activeWindow || activeWindow.id !== detected.id) {
+          activeWindow = detected;
+          activeWindowCache = { at: Date.now(), window: detected };
+        }
+      }
+
       if (showing && visible && bounds && item.depth > 0 && label.length >= 1) {
         if (targets.length < maxTargets) {
+          const enabled = states.length > 0 ? states.includes(STATE_ENABLED) : undefined;
           targets.push({
             role: semanticRole,
             rawRole: roleRaw,
@@ -467,7 +567,14 @@ export async function observeAccessibility(
             window: windowName,
             bounds,
             source: 'accessibility',
-            confidence: 0.9
+            confidence: 0.9,
+            enabled,
+            focused: states.includes(STATE_FOCUSED) || undefined,
+            selected: states.includes(STATE_SELECTED) || undefined,
+            checked:
+              semanticRole === 'checkbox' || semanticRole === 'radio'
+                ? states.includes(STATE_CHECKED)
+                : undefined
           });
         }
       }
@@ -492,6 +599,7 @@ export async function observeAccessibility(
     return {
       status: 'empty',
       targets: [],
+      activeWindow,
       notice: truncated
         ? 'Accessibility scan reached its limit before finding visible targets; using OCR fallback.'
         : 'The accessibility tree exposed no visible named targets; using OCR fallback.'
@@ -499,7 +607,7 @@ export async function observeAccessibility(
   }
 
   targets.sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x);
-  return { status: 'ready', targets };
+  return { status: 'ready', targets, activeWindow };
 }
 
 export function closeAccessibility(): void {
@@ -514,4 +622,5 @@ export function closeAccessibility(): void {
   helperBus = null;
   cooldownUntil = 0;
   cooldownNotice = '';
+  activeWindowCache = null;
 }

@@ -1,11 +1,12 @@
-import { buildPlannerPrompt } from './plannerPrompt';
+import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
 import { generatedPlanSchema } from './schemas';
-import type { DesktopObservation, Plan } from './types';
+import type { DesktopObservation, Plan, ReplanContext } from './types';
 
 export interface GeminiPlanRequest {
   apiKey: string;
   prompt: string;
   observation: DesktopObservation;
+  replan?: ReplanContext;
   model?: string;
   fetchImpl?: typeof fetch;
 }
@@ -29,6 +30,7 @@ export async function requestGeminiPlan({
   apiKey,
   prompt,
   observation,
+  replan,
   model = 'gemini-4-neon',
   fetchImpl = fetch
 }: GeminiPlanRequest): Promise<Plan> {
@@ -37,7 +39,7 @@ export async function requestGeminiPlan({
     throw new Error('Gemini API key is required for the live provider.');
   }
   const requestPrompt = prompt.trim();
-  if (!requestPrompt) {
+  if (!requestPrompt && !replan) {
     throw new Error('Enter a request before planning the desktop session.');
   }
 
@@ -45,7 +47,9 @@ export async function requestGeminiPlan({
     model
   )}:generateContent?key=${encodeURIComponent(key)}`;
 
-  const instructions = buildPlannerPrompt(requestPrompt, observation);
+  const instructions = replan
+    ? buildReplanPrompt(requestPrompt, observation, replan)
+    : buildPlannerPrompt(requestPrompt, observation);
 
   const response = await fetchImpl(endpoint, {
     method: 'POST',

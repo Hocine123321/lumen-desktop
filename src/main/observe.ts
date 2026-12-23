@@ -1,14 +1,27 @@
 import { screen } from 'electron';
-import type { DesktopObservation, DesktopWindow, Rect, ResolvedTarget } from '../shared/types';
-import { normalizeText, truncate } from '../shared/targets';
+import type {
+  DesktopObservation,
+  DesktopWindow,
+  Rect,
+  ResolvedTarget,
+  SemanticTarget
+} from '../shared/types';
+import { truncate } from '../shared/targets';
+import { buildUiGraph } from '../shared/uiGraph';
 import { observeAccessibility } from './accessibility';
-import { captureScreenshot, getActiveWindow } from './desktop';
+import { captureScreenshot } from './desktop';
+import type { CaptureAccess, SnapshotFrame } from './liveCapture';
 import { ocrCrop, ocrImage } from './ocr';
+import { detectPlatformSession, getPlatformActiveWindow } from './platform';
 
-const CACHE_MS = 900;
+const CACHE_MS = 250;
 const FIXTURE_BOUNDS: Rect = { x: 0, y: 0, width: 960, height: 540 };
 
-let cache: { at: number; observation: DesktopObservation } | null = null;
+let cache: {
+  at: number;
+  changeSequence: number;
+  observation: DesktopObservation;
+} | null = null;
 
 export function invalidateObservationCache(): void {
   cache = null;
@@ -18,6 +31,9 @@ export interface ObserveOptions {
   fixture: boolean;
   excludeRect?: Rect | null;
   excludePids?: number[];
+  capture?: CaptureAccess;
+  profile?: 'full' | 'fast';
+  targetHint?: SemanticTarget | null;
 }
 
 export function scratchResolvedTarget(bounds: Rect): ResolvedTarget {
@@ -29,7 +45,8 @@ export function scratchResolvedTarget(bounds: Rect): ResolvedTarget {
     window: 'Lumen',
     bounds,
     source: 'accessibility',
-    confidence: 1
+    confidence: 1,
+    enabled: true
   };
 }
 
@@ -53,27 +70,6 @@ function centerInside(bounds: Rect, area: Rect): boolean {
   const x = bounds.x + bounds.width / 2;
   const y = bounds.y + bounds.height / 2;
   return x >= area.x && x <= area.x + area.width && y >= area.y && y <= area.y + area.height;
-}
-
-function overlapRatio(a: Rect, b: Rect): number {
-  const left = Math.max(a.x, b.x);
-  const right = Math.min(a.x + a.width, b.x + b.width);
-  const top = Math.max(a.y, b.y);
-  const bottom = Math.min(a.y + a.height, b.y + b.height);
-  if (right <= left || bottom <= top) return 0;
-  const intersection = (right - left) * (bottom - top);
-  const smaller = Math.min(a.width * a.height, b.width * b.height);
-  return smaller > 0 ? intersection / smaller : 0;
-}
-
-function duplicatesAccessibilityTarget(target: ResolvedTarget, axTargets: ResolvedTarget[]): boolean {
-  const label = normalizeText(target.label);
-  if (!label) return false;
-  return axTargets.some((ax) => {
-    if (overlapRatio(target.bounds, ax.bounds) < 0.35) return false;
-    const axLabel = normalizeText(ax.label);
-    return Boolean(axLabel) && (label === axLabel || label.includes(axLabel) || axLabel.includes(label));
-  });
 }
 
 function fallbackScratchBounds(display: Rect): Rect {
@@ -108,47 +104,78 @@ function screenRectToImageRect(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+async function currentSnapshot(options: ObserveOptions): Promise<{
+  ok: true;
+  shot: SnapshotFrame;
+} | {
+  ok: false;
+  error: unknown;
+}> {
+  try {
+    if (options.capture) {
+      return { ok: true, shot: await options.capture.snapshot() };
+    }
+    const shot = await captureScreenshot();
+    return {
+      ok: true,
+      shot: { image: shot.image, width: shot.width, height: shot.height, timestamp: Date.now() }
+    };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 export async function observeDesktop(options: ObserveOptions): Promise<DesktopObservation> {
   if (options.fixture) return fixtureObservation();
-  if (cache && Date.now() - cache.at <= CACHE_MS) return cache.observation;
+  const profile = options.profile ?? 'full';
+  const captureState = options.capture?.state();
+  if (
+    cache &&
+    Date.now() - cache.at <= CACHE_MS &&
+    (captureState ? captureState.changeSequence === cache.changeSequence : true)
+  ) {
+    return cache.observation;
+  }
 
   const display = screen.getPrimaryDisplay().bounds;
-  const activePromise = getActiveWindow();
-  const shotPromise = captureScreenshot().then(
-    (shot) => ({ ok: true as const, shot }),
-    (error: unknown) => ({ ok: false as const, error })
-  );
-  const [activeWindow, shotOutcome] = await Promise.all([activePromise, shotPromise]);
+  const platform = detectPlatformSession();
+  const activePromise =
+    platform === 'x11' ? getPlatformActiveWindow().catch(() => null) : Promise.resolve(null);
+  const shotPromise = currentSnapshot(options);
+  const [activeWindowFromX11, shotOutcome] = await Promise.all([activePromise, shotPromise]);
 
+  const budgets =
+    profile === 'fast'
+      ? { timeBudgetMs: 650, maxNodes: 160, maxTargets: 45 }
+      : { timeBudgetMs: 1800, maxNodes: 220, maxTargets: 30 };
   const accessibilityPromise = observeAccessibility({
     excludePids: options.excludePids,
     excludeApps: ['lumen', 'electron'],
-    activePid: activeWindow?.pid ?? null,
-    timeBudgetMs: 1800,
-    maxNodes: 220,
-    maxTargets: 30
+    activePid: activeWindowFromX11?.pid ?? null,
+    timeBudgetMs: budgets.timeBudgetMs,
+    maxNodes: budgets.maxNodes,
+    maxTargets: budgets.maxTargets
   });
-  const ocrPromise = shotOutcome.ok
-    ? ocrImage(shotOutcome.shot.image)
-    : Promise.resolve({
-        status: 'unavailable' as const,
-        targets: [] as ResolvedTarget[],
-        notice: 'Screen capture failed; OCR skipped.'
-      });
-  const [accessibility, ocrResult] = await Promise.all([accessibilityPromise, ocrPromise]);
+  const fullOcrPromise =
+    profile === 'full' && shotOutcome.ok
+      ? ocrImage(shotOutcome.shot.image)
+      : Promise.resolve<null>(null);
+  const [accessibility, fullOcrInitial] = await Promise.all([accessibilityPromise, fullOcrPromise]);
+  const accessedActiveWindow = accessibility.activeWindow ?? null;
+  const activeWindow = (activeWindowFromX11 ?? accessedActiveWindow) as DesktopWindow | null;
 
   const notices: string[] = [];
   if (!shotOutcome.ok) {
-    const message = shotOutcome.error instanceof Error ? shotOutcome.error.message : String(shotOutcome.error);
+    const message =
+      shotOutcome.error instanceof Error ? shotOutcome.error.message : String(shotOutcome.error);
     notices.push(`Screen capture failed: ${truncate(message, 140)}`);
   }
   if (accessibility.notice) notices.push(accessibility.notice);
-  if (ocrResult.notice) notices.push(ocrResult.notice);
 
   let ocrTargets: ResolvedTarget[] = [];
-  let ocrStatus: DesktopObservation['ocr'] = shotOutcome.ok
-    ? ocrResult.status
-    : 'unavailable';
+  let ocrStatus: DesktopObservation['ocr'] = shotOutcome.ok ? 'empty' : 'unavailable';
+  let ocrNotice: string | undefined;
+
   if (shotOutcome.ok) {
     const shot = shotOutcome.shot;
     const scaleX = display.width / Math.max(1, shot.width);
@@ -160,19 +187,14 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       height: Math.max(1, Math.round(bounds.height * scaleY))
     });
     const imageSize = shot.image.getSize();
-
-    // OCR the active external window separately when it is a modest-size crop.
-    // It isolates dialog controls from the rest of the screen and gives the
-    // resolver tighter, higher-quality OCR targets.
     const activeTargets: ResolvedTarget[] = [];
-    const active = activeWindow as DesktopWindow | null;
     if (
-      active &&
-      active.bounds.width >= 8 &&
-      active.bounds.height >= 8 &&
-      !(options.excludeRect && centerInside(active.bounds, options.excludeRect))
+      activeWindow &&
+      activeWindow.bounds.width >= 8 &&
+      activeWindow.bounds.height >= 8 &&
+      !(options.excludeRect && centerInside(activeWindow.bounds, options.excludeRect))
     ) {
-      const cropRect = screenRectToImageRect(active.bounds, display, imageSize);
+      const cropRect = screenRectToImageRect(activeWindow.bounds, display, imageSize);
       if (cropRect && cropRect.width * cropRect.height <= shot.width * shot.height * 0.7) {
         const cropResult = await ocrCrop(shot.image, cropRect);
         if (cropResult.status === 'ready') {
@@ -186,38 +208,69 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
             if (bounds.width < 2 || bounds.height < 2) continue;
             activeTargets.push({ ...target, bounds });
           }
+        } else if (cropResult.notice) {
+          ocrNotice = cropResult.notice;
         }
       }
     }
 
-    const fullTargets: ResolvedTarget[] = [];
-    for (const target of ocrResult.targets) {
-      const bounds = toScreen(target.bounds);
-      if (bounds.width < 2 || bounds.height < 2) continue;
-      const mappedTarget: ResolvedTarget = { ...target, bounds };
-      if (options.excludeRect && centerInside(mappedTarget.bounds, options.excludeRect)) continue;
-      if (duplicatesAccessibilityTarget(mappedTarget, accessibility.targets)) continue;
-      if (duplicatesAccessibilityTarget(mappedTarget, activeTargets)) continue;
-      fullTargets.push(mappedTarget);
+    let fullTargets: ResolvedTarget[] = [];
+    let fullResult = fullOcrInitial;
+    if (profile === 'full' && !fullResult) {
+      fullResult = await ocrImage(shot.image);
     }
-    ocrTargets = [...activeTargets, ...fullTargets].slice(0, 30);
+    if (profile === 'full' && fullResult) {
+      if (fullResult.notice) ocrNotice = fullResult.notice;
+      for (const target of fullResult.targets) {
+        const bounds = toScreen(target.bounds);
+        if (bounds.width < 2 || bounds.height < 2) continue;
+        fullTargets.push({ ...target, bounds });
+      }
+    } else if (profile === 'fast') {
+      const needsFullOcr =
+        accessibility.status !== 'ready' || activeTargets.length === 0 || !activeWindow;
+      if (needsFullOcr) {
+        const fullResult = await ocrImage(shot.image);
+        if (fullResult.notice) ocrNotice = fullResult.notice;
+        for (const target of fullResult.targets) {
+          const bounds = toScreen(target.bounds);
+          if (bounds.width < 2 || bounds.height < 2) continue;
+          fullTargets.push({ ...target, bounds });
+        }
+        if (fullResult.status === 'unavailable') ocrStatus = 'unavailable';
+      }
+    }
+
+    ocrTargets = [...activeTargets, ...fullTargets];
     if (ocrTargets.length > 0) ocrStatus = 'ready';
+    else if (ocrStatus !== 'unavailable') {
+      ocrStatus = fullOcrInitial?.status === 'unavailable' ? 'unavailable' : 'empty';
+    }
   }
 
+  if (ocrNotice) notices.push(ocrNotice);
   const scratchBounds: Rect = options.excludeRect ?? fallbackScratchBounds(display);
-  const targets: ResolvedTarget[] = [
-    scratchResolvedTarget(scratchBounds),
-    ...accessibility.targets,
-    ...ocrTargets
-  ];
+  const scratch = scratchResolvedTarget(scratchBounds);
+  const targets = buildUiGraph({
+    accessibility: accessibility.targets,
+    ocr: ocrTargets,
+    activeWindow,
+    scratch,
+    excludeRect: options.excludeRect ?? null,
+    display
+  });
 
   const observation: DesktopObservation = {
-    activeWindow: activeWindow as DesktopWindow | null,
+    activeWindow,
     targets,
     accessibility: accessibility.status,
     ocr: ocrStatus,
     notice: notices.length > 0 ? notices.join(' · ') : undefined
   };
-  cache = { at: Date.now(), observation };
+  cache = {
+    at: Date.now(),
+    changeSequence: captureState?.changeSequence ?? 0,
+    observation
+  };
   return observation;
 }

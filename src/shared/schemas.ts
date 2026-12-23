@@ -32,8 +32,14 @@ export const resolvedTargetSchema = z.object({
   app: z.string().max(200).optional(),
   window: z.string().max(400).optional(),
   bounds: rectSchema,
-  source: z.enum(['accessibility', 'ocr']),
-  confidence: z.number().min(0).max(1)
+  source: z.enum(['accessibility', 'ocr', 'vision']),
+  confidence: z.number().min(0).max(1),
+  id: z.string().max(160).optional(),
+  enabled: z.boolean().optional(),
+  focused: z.boolean().optional(),
+  selected: z.boolean().optional(),
+  checked: z.boolean().optional(),
+  value: z.string().max(500).optional()
 });
 
 export const desktopWindowSchema = z.object({
@@ -63,10 +69,11 @@ export const semanticTargetSchema = z.object({
 });
 
 export const verificationSchema = z.object({
-  kind: z.enum(['targetText', 'screenText', 'windowTitle', 'changed']),
+  kind: z.enum(['targetText', 'screenText', 'windowTitle', 'changed', 'targetState']),
   text: z.string().max(400).optional(),
   target: semanticTargetSchema.optional(),
-  timeoutMs: z.number().int().min(200).max(5000).optional()
+  timeoutMs: z.number().int().min(200).max(5000).optional(),
+  state: z.enum(['present', 'absent', 'enabled', 'disabled', 'focused', 'checked', 'unchecked']).optional()
 });
 
 export const planStepSchema = z.object({
@@ -108,7 +115,7 @@ export const customProviderProfileSchema = customProviderConnectionSchema.extend
 export const settingsSchema = z.object({
   provider: z.enum(['scripted', 'gemini', 'opencode', 'custom']),
   mode: z.enum(['read-only', 'dry-run', 'drive']),
-  driver: z.enum(['auto', 'xdotool', 'fixture']),
+  driver: z.enum(['auto', 'xdotool', 'ydotool', 'fixture']),
   overlayEnabled: z.boolean(),
   budgetMinutes: z.number().min(1).max(480),
   geminiApiKey: z.string().max(500),
@@ -154,4 +161,19 @@ export const generatedPlanSchema = z.object({
   summary: z.string().min(1).max(700),
   warnings: z.array(z.string().max(300)).max(5).optional().default([]),
   steps: z.array(generatedPlanStepSchema).min(1).max(8)
+});
+
+export const replanContextSchema = z.object({
+  userRequest: z.string().min(1).max(1000),
+  planTitle: z.string().min(1).max(200),
+  completed: z
+    .array(z.object({ label: z.string().max(300), detail: z.string().max(600) }))
+    .max(24),
+  failedStep: z
+    .object({ label: z.string().max(300), detail: z.string().max(600) })
+    .optional(),
+  reason: z.string().min(1).max(500),
+  replanCount: z.number().int().min(0).max(10),
+  maxReplans: z.number().int().min(1).max(10),
+  maxSteps: z.number().int().min(1).max(8)
 });

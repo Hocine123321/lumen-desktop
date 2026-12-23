@@ -1,17 +1,19 @@
 import { isValidHeaderName, isValidHeaderValue } from './customProviderHeaders';
-import { buildPlannerPrompt } from './plannerPrompt';
+import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
 import { generatedPlanSchema } from './schemas';
 import type {
   CustomProviderConnection,
   CustomProviderTestResult,
   DesktopObservation,
-  Plan
+  Plan,
+  ReplanContext
 } from './types';
 
 export interface CustomProviderPlanRequest {
   profile: CustomProviderConnection;
   prompt: string;
   observation: DesktopObservation;
+  replan?: ReplanContext;
   fetchImpl?: typeof fetch;
 }
 
@@ -225,14 +227,17 @@ export async function requestCustomProviderPlan({
   profile,
   prompt,
   observation,
+  replan,
   fetchImpl = fetch
 }: CustomProviderPlanRequest): Promise<Plan> {
   const requestPrompt = prompt.trim();
-  if (!requestPrompt) {
+  if (!requestPrompt && !replan) {
     throw new Error('Enter a request before planning the desktop session.');
   }
   const prepared = prepareCustomRequest(profile);
-  const instructions = buildPlannerPrompt(requestPrompt, observation);
+  const instructions = replan
+    ? buildReplanPrompt(requestPrompt, observation, replan)
+    : buildPlannerPrompt(requestPrompt, observation);
 
   let response: Response;
   try {

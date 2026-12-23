@@ -5,6 +5,7 @@ export type SessionStatus =
   | 'idle'
   | 'listening'
   | 'planning'
+  | 'replanning'
   | 'awaiting_approval'
   | 'executing'
   | 'verifying'
@@ -57,11 +58,21 @@ export interface SemanticTarget {
 }
 
 export interface VerificationSpec {
-  kind: 'targetText' | 'screenText' | 'windowTitle' | 'changed';
+  kind: 'targetText' | 'screenText' | 'windowTitle' | 'changed' | 'targetState';
   text?: string;
   target?: SemanticTarget;
   timeoutMs?: number;
+  state?: TargetState;
 }
+
+export type TargetState =
+  | 'present'
+  | 'absent'
+  | 'enabled'
+  | 'disabled'
+  | 'focused'
+  | 'checked'
+  | 'unchecked';
 
 export interface PlanStep {
   id: string;
@@ -104,6 +115,8 @@ export type SessionEvent =
   | { type: 'SET_MODE'; mode: SessionMode }
   | { type: 'START_LISTENING' }
   | { type: 'START_PLANNING' }
+  | { type: 'START_REPLAN' }
+  | { type: 'REPLAN_RECEIVED'; plan: Plan }
   | { type: 'PLAN_RECEIVED'; plan: Plan }
   | { type: 'APPROVE' }
   | { type: 'DENY' }
@@ -120,6 +133,66 @@ export interface CaptureFrame {
   height: number;
   timestamp: number;
   mode: 'screen' | 'fixture';
+}
+
+export type LiveCaptureBackend = 'fixture' | 'display-media' | 'desktop-capturer';
+export type LivePerceptionStatus = 'idle' | 'starting' | 'live' | 'degraded' | 'error';
+
+export interface LivePerceptionState {
+  status: LivePerceptionStatus;
+  backend: LiveCaptureBackend;
+  platform: 'x11' | 'wayland' | 'fixture';
+  fps: number;
+  targetFps: number;
+  frameAgeMs: number;
+  droppedFrames: number;
+  changeSequence: number;
+  lastChangeAt: number | null;
+  lastFrameAt: number | null;
+  changeRatio: number;
+  overlaySupported: boolean;
+  notice?: string;
+}
+
+export interface CaptureWorkerConfig {
+  fps: number;
+  maxSnapshotWidth: number;
+  snapshotIntervalMs: number;
+  gridWidth: number;
+  gridHeight: number;
+}
+
+export interface CaptureWorkerMeta {
+  timestamp: number;
+  width: number;
+  height: number;
+  changeRatio: number;
+  significant: boolean;
+  regions: Rect[];
+  gridWidth: number;
+  gridHeight: number;
+  fps: number;
+  targetFps: number;
+  droppedFrames: number;
+  frameMs: number;
+}
+
+export interface CaptureWorkerSnapshot {
+  timestamp: number;
+  width: number;
+  height: number;
+  jpegBase64: string;
+}
+
+export interface ReplanContext {
+  userRequest: string;
+  planTitle: string;
+  completed: Array<{ label: string; detail: string }>;
+  failedStep?: { label: string; detail: string };
+  reason: string;
+  replanCount: number;
+  maxReplans: number;
+  maxSteps: number;
 }
 
 export type UpdateChannel = 'stable' | 'beta';
@@ -236,7 +309,7 @@ export interface CustomProviderTestResult {
 export interface Settings {
   provider: ProviderId;
   mode: SessionMode;
-  driver: 'auto' | 'xdotool' | 'fixture';
+  driver: 'auto' | 'xdotool' | 'ydotool' | 'fixture';
   overlayEnabled: boolean;
   budgetMinutes: number;
   geminiApiKey: string;
@@ -262,8 +335,14 @@ export interface ResolvedTarget {
   app?: string;
   window?: string;
   bounds: Rect;
-  source: 'accessibility' | 'ocr';
+  source: 'accessibility' | 'ocr' | 'vision';
   confidence: number;
+  id?: string;
+  enabled?: boolean;
+  focused?: boolean;
+  selected?: boolean;
+  checked?: boolean;
+  value?: string;
 }
 
 export interface DesktopWindow {
@@ -286,9 +365,11 @@ export interface ActionResult {
   ok: boolean;
   verified: boolean;
   detail: string;
-  driver: 'xdotool' | 'fixture';
+  driver: 'xdotool' | 'ydotool' | 'fixture';
   target?: ResolvedTarget;
-  source?: 'accessibility' | 'ocr';
+  source?: 'accessibility' | 'ocr' | 'vision';
+  confidence?: number;
+  alternatives?: string[];
 }
 
 export type DriverAction =
@@ -301,7 +382,7 @@ export type DriverAction =
 export interface DriverResult {
   ok: boolean;
   detail: string;
-  driver: 'xdotool' | 'fixture';
+  driver: 'xdotool' | 'ydotool' | 'fixture';
 }
 
 export type VoiceConnectionState = 'ready' | 'closed';
@@ -327,6 +408,15 @@ export interface LumenApi {
   captureStart(): Promise<{ ok: boolean; detail: string }>;
   captureStop(): Promise<{ ok: boolean }>;
   onCaptureFrame(callback: (frame: CaptureFrame) => void): () => void;
+  perceptionState(): Promise<LivePerceptionState>;
+  onPerceptionState(callback: (state: LivePerceptionState) => void): () => void;
+  cancelAction(): Promise<void>;
+  captureWorkerOnStart(callback: (config: CaptureWorkerConfig) => void): () => void;
+  captureWorkerOnStop(callback: () => void): () => void;
+  captureWorkerMeta(meta: CaptureWorkerMeta): void;
+  captureWorkerSnapshot(frame: CaptureWorkerSnapshot): void;
+  captureWorkerError(message: string): void;
+  captureWorkerState(state: 'ready' | 'stopped'): void;
   overlayUpdate(state: OverlayState): Promise<void>;
   observe(): Promise<DesktopObservation>;
   resolveTarget(target: SemanticTarget): Promise<ResolvedTarget | null>;
@@ -337,13 +427,22 @@ export interface LumenApi {
   voiceAudio(data: string): void;
   voiceAudioEnd(): void;
   onVoiceEvent(callback: (event: VoiceEvent) => void): () => void;
-  planWithGemini(prompt: string, observation: DesktopObservation): Promise<Plan>;
-  planWithOpenCode(prompt: string, observation: DesktopObservation): Promise<Plan>;
+  planWithGemini(
+    prompt: string,
+    observation: DesktopObservation,
+    replan?: ReplanContext
+  ): Promise<Plan>;
+  planWithOpenCode(
+    prompt: string,
+    observation: DesktopObservation,
+    replan?: ReplanContext
+  ): Promise<Plan>;
   listOpenCodeModels(apiKey: string): Promise<OpenCodeModel[]>;
   planWithCustomProvider(
     profile: CustomProviderProfile,
     prompt: string,
-    observation: DesktopObservation
+    observation: DesktopObservation,
+    replan?: ReplanContext
   ): Promise<Plan>;
   testCustomProvider(profile: CustomProviderConnection): Promise<CustomProviderTestResult>;
   updateStatus(): Promise<UpdateState>;

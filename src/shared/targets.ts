@@ -41,7 +41,9 @@ export function roleLabel(role: SemanticRole): string {
 }
 
 export function sourceLabel(source: ResolvedTarget['source']): string {
-  return source === 'ocr' ? 'OCR' : 'accessibility';
+  if (source === 'ocr') return 'OCR';
+  if (source === 'vision') return 'vision';
+  return 'accessibility';
 }
 
 export function isScratchTarget(target: SemanticTarget | undefined): boolean {
@@ -77,6 +79,10 @@ export function describeVerification(verification: VerificationSpec | undefined)
       return `active window title contains${text}`;
     case 'changed':
       return 'screen changes';
+    case 'targetState': {
+      const state = verification.state ?? 'present';
+      return `${describeTarget(verification.target)} is ${state}`;
+    }
     default:
       return 'no verification';
   }

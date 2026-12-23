@@ -15,6 +15,14 @@ import {
   type ScenarioId
 } from '../../shared/scriptedProvider';
 import {
+  canReplan,
+  decideAfterFailure,
+  replanContextFor,
+  scriptedReplanSteps,
+  unexpectedScreenChange,
+  type FailureKind
+} from '../../shared/controlLoop';
+import {
   createInitialSession,
   isBusy,
   planNeedsApproval,
@@ -44,12 +52,14 @@ import type {
   CustomProviderTestResult,
   DesktopObservation,
   LogEntry,
+  LivePerceptionState,
   OpenCodeModel,
   OverlayState,
   Plan,
   PlanStep,
   ProviderId,
   Rect,
+  ReplanContext,
   ResolvedTarget,
   SessionMode,
   SessionStatus,
@@ -81,6 +91,14 @@ interface RunOptions {
   promptOverride?: string;
   scenario?: ScenarioId;
   modeOverride?: SessionMode;
+}
+
+interface StepOutcome {
+  ok: boolean;
+  detail?: string;
+  failure?: string;
+  kind?: FailureKind;
+  executed?: boolean;
 }
 
 type VoiceUiStatus =
@@ -214,6 +232,7 @@ export default function App() {
 
   const [captureFrame, setCaptureFrame] = useState<CaptureFrame | null>(null);
   const [captureOn, setCaptureOn] = useState(false);
+  const [perception, setPerception] = useState<LivePerceptionState | null>(null);
   const [overlayOn, setOverlayOn] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [request, setRequest] = useState('');
@@ -238,6 +257,19 @@ export default function App() {
   const stoppedRef = useRef(false);
   const runLock = useRef(false);
   const runFlowRef = useRef<(options?: RunOptions) => Promise<void>>(async () => undefined);
+  const replanFlowRef = useRef<
+    (
+      reason: string,
+      failedStep: { label: string; detail: string } | null,
+      modeOverride?: SessionMode
+    ) => Promise<boolean>
+  >(async () => false);
+  const planRef = useRef<Plan | null>(null);
+  const sessionRequestRef = useRef('');
+  const completedStepsRef = useRef<Array<{ label: string; detail: string }>>([]);
+  const replanCountRef = useRef(0);
+  const totalStepsRef = useRef(0);
+  const perceptionBaselineRef = useRef<number | null>(null);
   const sessionStatusRef = useRef<SessionStatus>('idle');
   const voiceEngineRef = useRef<VoiceAudioEngine | null>(null);
   const voiceConnectingRef = useRef(false);
@@ -323,12 +355,6 @@ export default function App() {
     }
   };
 
-  const failStep = (message: string): false => {
-    addLog('error', message);
-    dispatch({ type: 'ERROR', message });
-    return false;
-  };
-
   const executeDriveStep = async (step: PlanStep): Promise<ActionResult> => {
     let result = await window.lumen.executeAction(step);
     if (result.ok && step.kind === 'type' && isScratchTarget(step.target)) {
@@ -362,11 +388,66 @@ export default function App() {
     return result;
   };
 
-  const handleStep = async (step: PlanStep, effectiveMode: SessionMode): Promise<boolean> => {
+  const planWithSelectedProvider = async (
+    promptText: string,
+    observed: DesktopObservation,
+    replan?: ReplanContext,
+    scenario?: ScenarioId
+  ): Promise<Plan> => {
+    if (provider === 'gemini') {
+      addLog(
+        'info',
+        replan
+          ? 'Replanning with Gemini 4 Neon (text-only)…'
+          : 'Planning with Gemini 4 Neon (text-only)…'
+      );
+      return window.lumen.planWithGemini(promptText, observed, replan);
+    }
+    if (provider === 'opencode') {
+      addLog(
+        'info',
+        replan
+          ? 'Replanning with OpenCode Console (text-only)…'
+          : 'Planning with OpenCode Console (text-only)…'
+      );
+      return window.lumen.planWithOpenCode(promptText, observed, replan);
+    }
+    if (provider === 'custom') {
+      const selected = customProviders.find((profile) => profile.id === customProviderId) ?? null;
+      if (!selected) {
+        throw new Error(
+          customProviders.length > 0
+            ? 'Select a custom provider profile in Settings before planning.'
+            : 'Add a custom provider profile in Settings before planning.'
+        );
+      }
+      addLog(
+        'info',
+        replan
+          ? 'Replanning with custom provider (text-only)…'
+          : 'Planning with custom provider (text-only)…'
+      );
+      return window.lumen.planWithCustomProvider(selected, promptText, observed, replan);
+    }
+    if (replan) {
+      addLog('info', 'Scripted replan for the request.');
+      return scriptedReplanSteps(
+        getScriptedPlanForRequest(promptText),
+        completedStepsRef.current.map((entry) => entry.label)
+      );
+    }
+    addLog('info', scenario ? `Scripted plan: ${scenario}.` : 'Scripted plan for the request.');
+    return scenario ? getScriptedPlan(scenario) : getScriptedPlanForRequest(promptText);
+  };
+
+  const handleStep = async (
+    step: PlanStep,
+    effectiveMode: SessionMode
+  ): Promise<StepOutcome> => {
     if (step.kind === 'highlight') {
       if (!overlayEnabled) {
         addLog('info', 'Overlay is disabled in settings; highlight skipped.');
-        return true;
+        return { ok: true, detail: 'Highlight skipped' };
       }
       let target: ResolvedTarget | null = null;
       if (step.target) {
@@ -384,25 +465,26 @@ export default function App() {
       }
       const rect = target ? target.bounds : centerScreenRect();
       await showOverlay({ visible: true, rect, label: overlayLabelFor(step, target) });
-      addLog(
-        'info',
-        target
-          ? `Highlighting "${truncate(target.label, 80)}" (${roleLabel(target.role)}, ${sourceLabel(target.source)}).`
-          : 'Highlight shown at the screen center.'
-      );
+      const highlightDetail = target
+        ? `Highlighting "${truncate(target.label, 80)}" (${roleLabel(target.role)}, ${sourceLabel(
+            target.source
+          )}).`
+        : 'Highlight shown at the screen center.';
+      addLog('info', highlightDetail);
       await wait(1400);
       await hideOverlay();
       if (!stoppedRef.current) addLog('info', 'Highlight cleared.');
-      return true;
+      return { ok: true, detail: highlightDetail };
     }
 
     const decision = modeDecision(effectiveMode);
     if (decision === 'skip') {
-      addLog(
-        'info',
-        `Read-only: skipped ${step.kind} step "${truncate(step.label, 80)}". Switch to Drive to execute it.`
-      );
-      return true;
+      const message = `Read-only: skipped ${step.kind} step "${truncate(
+        step.label,
+        80
+      )}". Switch to Drive to execute it.`;
+      addLog('info', message);
+      return { ok: true, detail: message };
     }
     if (decision === 'dry-run') {
       let targetInfo = '';
@@ -410,33 +492,64 @@ export default function App() {
         try {
           const resolved = await window.lumen.resolveTarget(step.target);
           targetInfo = resolved
-            ? ` — resolves to "${truncate(resolved.label, 80)}" (${roleLabel(resolved.role)}, ${sourceLabel(
-                resolved.source
-              )} · ${Math.round(resolved.confidence * 100)}%)`
+            ? ` — resolves to "${truncate(resolved.label, 80)}" (${roleLabel(
+                resolved.role
+              )}, ${sourceLabel(resolved.source)} · ${Math.round(resolved.confidence * 100)}%)`
             : ' — target not currently found';
         } catch (error) {
           targetInfo = ` — target check failed (${truncate(errorMessage(error), 80)})`;
         }
       }
-      addLog('info', `Dry run: would ${describeAction(step)}${targetInfo}. No action sent.`);
-      return true;
+      const message = `Dry run: would ${describeAction(step)}${targetInfo}. No action sent.`;
+      addLog('info', message);
+      return { ok: true, detail: message };
     }
 
     let result: ActionResult;
     try {
       result = await executeDriveStep(step);
     } catch (error) {
-      return failStep(`Action error for "${step.label}": ${errorMessage(error)}`);
+      return {
+        ok: false,
+        failure: `Action error for "${step.label}": ${errorMessage(error)}`,
+        kind: 'driver',
+        executed: false
+      };
     }
     setStepResults((previous) => ({ ...previous, [step.id]: result }));
     if (!result.ok) {
-      return failStep(`Step failed: ${step.label}: ${result.detail}`);
+      return {
+        ok: false,
+        failure: `Step failed: ${step.label}: ${result.detail}`,
+        kind:
+          result.detail.startsWith('Could not resolve') || result.detail.includes(' is disabled.')
+            ? 'resolution'
+            : 'driver',
+        executed: false
+      };
     }
     if (!result.verified) {
-      return failStep(`Verification failed for "${step.label}": ${result.detail}`);
+      return {
+        ok: false,
+        failure: `Verification failed for "${step.label}": ${result.detail}`,
+        kind: 'verification',
+        executed: true
+      };
     }
     addLog('info', result.detail);
-    return true;
+    if (typeof result.confidence === 'number' && result.confidence < 0.7) {
+      addLog(
+        'warn',
+        `Low target confidence for "${step.label}" (${Math.round(result.confidence * 100)}%).`
+      );
+    }
+    if (result.alternatives && result.alternatives.length > 0) {
+      addLog(
+        'warn',
+        `Other candidates for "${step.label}": ${result.alternatives.join(' · ')}`
+      );
+    }
+    return { ok: true, detail: result.detail };
   };
 
   const executeSteps = async (
@@ -447,6 +560,22 @@ export default function App() {
     const effectiveMode = modeOverride ?? session.mode;
     for (let index = startIndex; index < plan.steps.length; index += 1) {
       if (stoppedRef.current) return;
+      if (index > startIndex && perceptionBaselineRef.current !== null) {
+        const currentPerception = await window.lumen.perceptionState().catch(() => null);
+        if (
+          currentPerception &&
+          unexpectedScreenChange(
+            perceptionBaselineRef.current,
+            currentPerception.changeSequence
+          )
+        ) {
+          addLog('warn', 'Desktop changed since the last step; replanning the remaining steps.');
+          await replanFlowRef.current('The desktop changed between steps.', null, effectiveMode);
+          return;
+        }
+      }
+      if (stoppedRef.current) return;
+      totalStepsRef.current += 1;
       const step = plan.steps[index];
       addLog('info', `Step ${index + 1}/${plan.steps.length}: ${step.label}`);
       if (step.target) {
@@ -461,10 +590,36 @@ export default function App() {
       }
       await wait(120);
       if (stoppedRef.current) return;
-      const ok = await handleStep(step, effectiveMode);
-      if (!ok || stoppedRef.current) return;
+      const outcome = await handleStep(step, effectiveMode);
+      if (stoppedRef.current) return;
+      if (!outcome.ok) {
+        const failure = outcome.failure ?? 'Step failed.';
+        addLog('warn', failure);
+        const decision = decideAfterFailure({
+          kind: outcome.kind ?? 'verification',
+          executed: outcome.executed === true,
+          budget: { replans: replanCountRef.current, totalSteps: totalStepsRef.current }
+        });
+        if (decision === 'replan') {
+          await replanFlowRef.current(
+            failure,
+            { label: step.label, detail: failure },
+            effectiveMode
+          );
+          return;
+        }
+        addLog('error', failure);
+        dispatch({ type: 'ERROR', message: failure });
+        return;
+      }
+      completedStepsRef.current.push({
+        label: step.label,
+        detail: outcome.detail ?? 'completed'
+      });
       dispatch({ type: 'STEP_COMPLETE' });
       await wait(140);
+      const afterPerception = await window.lumen.perceptionState().catch(() => null);
+      if (afterPerception) perceptionBaselineRef.current = afterPerception.changeSequence;
     }
     if (stoppedRef.current) return;
     dispatch({ type: 'VERIFY_COMPLETE' });
@@ -478,10 +633,86 @@ export default function App() {
     await hideOverlay();
   };
 
+  const replanFlow = async (
+    reason: string,
+    failedStep: { label: string; detail: string } | null,
+    modeOverride?: SessionMode
+  ): Promise<boolean> => {
+    if (stoppedRef.current) return false;
+    if (
+      !canReplan({
+        replans: replanCountRef.current,
+        totalSteps: totalStepsRef.current
+      })
+    ) {
+      const message = `Replan budget exhausted after ${replanCountRef.current} replans and ${totalStepsRef.current} steps.`;
+      addLog('error', message);
+      dispatch({ type: 'ERROR', message });
+      return false;
+    }
+    const effectiveMode = modeOverride ?? session.mode;
+    dispatch({ type: 'START_REPLAN' });
+    addLog(
+      'warn',
+      `Replanning (${replanCountRef.current + 1}/2): ${truncate(reason, 160)}`
+    );
+    try {
+      await ensureCapture();
+      if (stoppedRef.current) return false;
+      const observed = await window.lumen.observe();
+      if (stoppedRef.current) return false;
+      setObservation(observed);
+      addLog('info', observationSummary(observed));
+      const requestText = sessionRequestRef.current || request;
+      const currentPlan =
+        planRef.current ?? session.plan ?? {
+          id: 'replan',
+          title: 'Current plan',
+          summary: '',
+          steps: [],
+          warnings: []
+        };
+      const context = replanContextFor({
+        userRequest: requestText,
+        plan: currentPlan,
+        completed: completedStepsRef.current,
+        failedStep: failedStep ?? undefined,
+        reason,
+        replanCount: replanCountRef.current
+      });
+      const revised = await planWithSelectedProvider(requestText, observed, context);
+      if (stoppedRef.current) return false;
+      replanCountRef.current += 1;
+      planRef.current = revised;
+      dispatch({ type: 'REPLAN_RECEIVED', plan: revised });
+      setStepResults({});
+      addLog('info', `Replan: ${revised.title}`);
+      revised.warnings.forEach((warning) => addLog('warn', warning));
+      const perception = await window.lumen.perceptionState().catch(() => null);
+      perceptionBaselineRef.current = perception?.changeSequence ?? null;
+      if (planNeedsApproval(revised) && effectiveMode === 'drive') {
+        const gate = revised.steps.find((step) => requiresApproval(step));
+        addLog(
+          'warn',
+          `Approval required before executing: ${gate?.label ?? 'approval step'}.`
+        );
+        return true;
+      }
+      await executeSteps(revised, 0, effectiveMode);
+      return true;
+    } catch (error) {
+      const message = errorMessage(error);
+      addLog('error', `Replan failed: ${message}`);
+      dispatch({ type: 'ERROR', message: `Replan failed: ${message}` });
+      return false;
+    }
+  };
+
   const stopSession = (): void => {
     if (session.status === 'idle' && !running) return;
     stoppedRef.current = true;
     dispatch({ type: 'STOP' });
+    void window.lumen.cancelAction().catch(() => undefined);
     void hideOverlay();
     addLog('info', 'Stopped by user. Driver actions are halted.');
   };
@@ -518,6 +749,12 @@ export default function App() {
     setStepResults({});
     setApprovalTarget(null);
     setObservation(null);
+    sessionRequestRef.current = promptText;
+    completedStepsRef.current = [];
+    replanCountRef.current = 0;
+    totalStepsRef.current = 0;
+    perceptionBaselineRef.current = null;
+    planRef.current = null;
     try {
       dispatch({ type: 'START_LISTENING' });
       addLog('info', 'Session started. Observing the desktop (accessibility first, OCR fallback)…');
@@ -548,36 +785,17 @@ export default function App() {
           `Observation note: ${observed.notice}`
         );
       }
+      const initialPerception = await window.lumen.perceptionState().catch(() => null);
+      perceptionBaselineRef.current = initialPerception?.changeSequence ?? null;
       dispatch({ type: 'START_PLANNING' });
-      let plan: Plan;
-      if (provider === 'gemini') {
-        addLog('info', 'Planning with Gemini 4 Neon (text-only)…');
-        plan = await window.lumen.planWithGemini(promptText, observed);
-      } else if (provider === 'opencode') {
-        addLog('info', 'Planning with OpenCode Console (text-only)…');
-        plan = await window.lumen.planWithOpenCode(promptText, observed);
-      } else if (provider === 'custom') {
-        if (!selectedCustomProfileForRun) {
-          throw new Error('Select a custom provider profile in Settings before planning.');
-        }
-        addLog('info', 'Planning with custom provider (text-only)…');
-        plan = await window.lumen.planWithCustomProvider(
-          selectedCustomProfileForRun,
-          promptText,
-          observed
-        );
-      } else {
-        addLog(
-          'info',
-          options.scenario
-            ? `Scripted plan: ${options.scenario}.`
-            : 'Scripted plan for the request.'
-        );
-        plan = options.scenario
-          ? getScriptedPlan(options.scenario)
-          : getScriptedPlanForRequest(promptText);
-      }
+      const plan = await planWithSelectedProvider(
+        promptText,
+        observed,
+        undefined,
+        options.scenario
+      );
       if (stoppedRef.current) return;
+      planRef.current = plan;
       dispatch({ type: 'PLAN_RECEIVED', plan });
       addLog('info', `Plan: ${plan.title}`);
       plan.warnings.forEach((warning) => addLog('warn', warning));
@@ -625,6 +843,7 @@ export default function App() {
     runLock.current = true;
     setRunning(true);
     stoppedRef.current = false;
+    planRef.current = plan;
     try {
       dispatch({ type: 'APPROVE' });
       addLog('info', `Approved: ${gate?.label ?? 'plan'}`);
@@ -650,7 +869,9 @@ export default function App() {
   const toggleSession = (): void => {
     if (
       running ||
-      ['planning', 'awaiting_approval', 'executing', 'verifying'].includes(session.status)
+      ['planning', 'replanning', 'awaiting_approval', 'executing', 'verifying'].includes(
+        session.status
+      )
     ) {
       stopSession();
     } else {
@@ -1282,6 +1503,8 @@ export default function App() {
   stopSessionRef.current = stopSession;
   toggleSessionRef.current = toggleSession;
   runFlowRef.current = runFlow;
+  replanFlowRef.current = replanFlow;
+  planRef.current = session.plan;
   sessionStatusRef.current = session.status;
 
   useEffect(() => {
@@ -1347,8 +1570,15 @@ export default function App() {
         if (alive) setUpdateState(state);
       })
       .catch(() => undefined);
+    void window.lumen
+      .perceptionState()
+      .then((state) => {
+        if (alive) setPerception(state);
+      })
+      .catch(() => undefined);
     window.lumen.rendererReady();
     const offUpdate = window.lumen.onUpdateState((state) => setUpdateState(state));
+    const offPerception = window.lumen.onPerceptionState((state) => setPerception(state));
     const offCapture = window.lumen.onCaptureFrame((frame) => {
       setCaptureFrame(frame);
       setCaptureOn(true);
@@ -1364,6 +1594,7 @@ export default function App() {
     return () => {
       alive = false;
       offUpdate();
+      offPerception();
       offCapture();
       offFocus();
       offCommand();
@@ -1390,7 +1621,9 @@ export default function App() {
 
   const sessionActive =
     running ||
-    ['listening', 'planning', 'awaiting_approval', 'executing', 'verifying'].includes(session.status);
+    ['listening', 'planning', 'replanning', 'awaiting_approval', 'executing', 'verifying'].includes(
+      session.status
+    );
 
   useEffect(() => {
     void window.lumen.sessionActivity(sessionActive).catch(() => undefined);
@@ -1441,7 +1674,10 @@ export default function App() {
   }, [session.status]);
 
   const controlsBusy =
-    running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
+    running ||
+    ['planning', 'replanning', 'executing', 'verifying', 'awaiting_approval'].includes(
+      session.status
+    );
   const canRun =
     !controlsBusy && ['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status);
   const voiceListening = voiceActive && !voiceMuted && (voiceContinuous || voicePttHeld);
@@ -1468,11 +1704,13 @@ export default function App() {
       ? 'observing…'
       : session.status === 'planning'
         ? 'planning…'
-        : session.status === 'executing'
-          ? 'executing…'
-          : session.status === 'verifying'
-            ? 'verifying…'
-            : 'working…'
+        : session.status === 'replanning'
+          ? 'replanning…'
+          : session.status === 'executing'
+            ? 'executing…'
+            : session.status === 'verifying'
+              ? 'verifying…'
+              : 'working…'
     : session.status.replaceAll('_', ' ');
   const observationCounts = observation
     ? observation.targets.reduce(
@@ -1759,15 +1997,16 @@ export default function App() {
                       }
                       disabled={controlsBusy}
                     >
-                      <option value="auto">Auto (xdotool when available)</option>
-                      <option value="xdotool">xdotool</option>
+                      <option value="auto">Auto (xdotool or ydotool)</option>
+                      <option value="xdotool">xdotool (X11)</option>
+                      <option value="ydotool">ydotool (Wayland)</option>
                       <option value="fixture">Fixture (tests)</option>
                     </select>
                     <Icon name="chevronDown" size={14} className="select-caret" />
                   </div>
                   <small>
-                    xdotool drives real X11 mouse and keyboard input. Fixture mode simulates
-                    actions for CI.
+                    xdotool drives real X11 input, ydotool drives Wayland input, and Fixture mode
+                    simulates actions for CI.
                   </small>
                 </label>
 
@@ -1842,6 +2081,25 @@ export default function App() {
                     path
                   </span>
                 </div>
+                <div className="perception-meta" data-testid="perception-status">
+                  {perception ? (
+                    <>
+                      <span>{perception.status}</span>
+                      <span>{perception.backend}</span>
+                      <span>{perception.platform}</span>
+                      <span>{perception.fps.toFixed(1)} FPS</span>
+                      <span>frame {Math.round(perception.frameAgeMs)} ms</span>
+                      <span>{perception.droppedFrames} dropped</span>
+                    </>
+                  ) : (
+                    <span>Perception idle</span>
+                  )}
+                </div>
+                {perception?.notice ? (
+                  <p className="field-note perception-notice" data-testid="perception-notice">
+                    {perception.notice}
+                  </p>
+                ) : null}
                 <div className="row gap-sm">
                   <button
                     type="button"
@@ -2245,9 +2503,20 @@ export default function App() {
                       <h2>Plan</h2>
                     </div>
                     <span className="panel-meta">
-                      {session.plan ? `${session.plan.steps.length} steps` : 'Not planned yet'}
+                      {session.status === 'replanning'
+                        ? 'Replanning…'
+                        : session.plan
+                          ? `${session.plan.steps.length} steps`
+                          : 'Not planned yet'}
                     </span>
                   </div>
+
+                  {session.status === 'replanning' ? (
+                    <div className="plan-replanning" data-testid="replan-status" role="status">
+                      <span className="spinner" aria-hidden="true" />
+                      Replanning the remaining steps…
+                    </div>
+                  ) : null}
 
                   {session.plan ? (
                     <article className="plan-card" data-testid="plan">

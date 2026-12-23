@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { resolveTargetFromTargets, scoreResolvedTarget } from '../../src/main/resolver';
+import {
+  resolveTargetDetailed,
+  resolveTargetFromTargets,
+  resolveTargetWithVision,
+  scoreResolvedTarget,
+  type VisionGrounder
+} from '../../src/main/resolver';
 import type { ResolvedTarget } from '../../src/shared/types';
 
 function makeTarget(overrides: Partial<ResolvedTarget> & Pick<ResolvedTarget, 'label'>): ResolvedTarget {
@@ -80,5 +86,92 @@ describe('semantic target resolver', () => {
     );
     expect(resolveTargetFromTargets(undefined, [button])).toBeNull();
     expect(resolveTargetFromTargets({}, [button])).toBeNull();
+  });
+
+  it('prefers a target inside the active window and honours state signals', () => {
+    const activeWindow = {
+      id: 'win',
+      pid: 10,
+      title: 'Editor',
+      app: 'Editor',
+      bounds: { x: 0, y: 0, width: 800, height: 600 }
+    };
+    const background = makeTarget({
+      label: 'Save',
+      app: 'Terminal',
+      bounds: { x: 900, y: 20, width: 60, height: 24 }
+    });
+    const active = makeTarget({
+      label: 'Save',
+      app: 'Editor',
+      bounds: { x: 60, y: 60, width: 60, height: 24 },
+      enabled: true,
+      focused: true
+    });
+    const report = resolveTargetDetailed({ role: 'button', label: 'Save' }, [background, active], {
+      activeWindow,
+      display: { x: 0, y: 0, width: 1920, height: 1080 }
+    });
+    expect(report.target?.app).toBe('Editor');
+    expect(report.confidence).toBeGreaterThan(0.7);
+    expect(report.ambiguous).toBe(false);
+
+    const disabled = makeTarget({ label: 'Run', enabled: false });
+    const enabled = makeTarget({ label: 'Run', enabled: true });
+    expect(
+      scoreResolvedTarget({ label: 'Run' }, enabled, { activeWindow }) >
+        scoreResolvedTarget({ label: 'Run' }, disabled, { activeWindow })
+    ).toBe(true);
+  });
+
+  it('reports ambiguity and alternatives when top candidates are close', () => {
+    const first = makeTarget({
+      label: 'Open',
+      bounds: { x: 20, y: 20, width: 70, height: 28 }
+    });
+    const second = makeTarget({
+      label: 'Open',
+      bounds: { x: 20, y: 80, width: 70, height: 28 }
+    });
+    const report = resolveTargetDetailed({ role: 'button', label: 'Open' }, [first, second]);
+    expect(report.target).not.toBeNull();
+    expect(report.ambiguous).toBe(true);
+    expect(report.candidates.length).toBeGreaterThanOrEqual(2);
+    expect(report.reason).toContain('Ambiguous');
+  });
+
+  it('uses the vision seam only when accessibility and OCR have no match', async () => {
+    const button = makeTarget({ label: 'Cancel', bounds: { x: 40, y: 40, width: 70, height: 26 } });
+    const grounded = makeTarget({
+      label: 'OK',
+      role: 'text',
+      source: 'vision',
+      confidence: 0.8,
+      bounds: { x: 200, y: 160, width: 60, height: 24 }
+    });
+    const grounder: VisionGrounder = {
+      name: 'fake-vision',
+      locate: async () => [grounded]
+    };
+    const report = await resolveTargetWithVision(
+      { label: 'OK' },
+      [button],
+      { vision: grounder }
+    );
+    expect(report.target?.bounds.x).toBe(200);
+    expect(report.target?.source).toBe('vision');
+    expect(report.candidates[0].id).toBeUndefined();
+    const notNeeded: VisionGrounder = {
+      name: 'unused-vision',
+      locate: async () => {
+        throw new Error('should not run');
+      }
+    };
+    const direct = await resolveTargetWithVision(
+      { label: 'Cancel' },
+      [button],
+      { vision: notNeeded }
+    );
+    expect(direct.target?.label).toBe('Cancel');
   });
 });

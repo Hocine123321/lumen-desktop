@@ -15,7 +15,12 @@ import type {
   Settings,
   UpdateState,
   VoiceEvent,
-  VoiceStartResult
+  VoiceStartResult,
+  CaptureWorkerConfig,
+  CaptureWorkerMeta,
+  CaptureWorkerSnapshot,
+  LivePerceptionState,
+  ReplanContext
 } from '../shared/types';
 
 const api: LumenApi = {
@@ -28,6 +33,37 @@ const api: LumenApi = {
     const listener = (_event: Electron.IpcRendererEvent, frame: CaptureFrame) => callback(frame);
     ipcRenderer.on('capture:frame', listener);
     return () => ipcRenderer.removeListener('capture:frame', listener);
+  },
+  perceptionState: () => ipcRenderer.invoke('perception:state') as Promise<LivePerceptionState>,
+  onPerceptionState: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: LivePerceptionState) =>
+      callback(state);
+    ipcRenderer.on('perception:state', listener);
+    return () => ipcRenderer.removeListener('perception:state', listener);
+  },
+  cancelAction: () => ipcRenderer.invoke('action:cancel') as Promise<void>,
+  captureWorkerOnStart: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, config: CaptureWorkerConfig) =>
+      callback(config);
+    ipcRenderer.on('capture-worker:start', listener);
+    return () => ipcRenderer.removeListener('capture-worker:start', listener);
+  },
+  captureWorkerOnStop: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('capture-worker:stop', listener);
+    return () => ipcRenderer.removeListener('capture-worker:stop', listener);
+  },
+  captureWorkerMeta: (meta: CaptureWorkerMeta) => {
+    ipcRenderer.send('capture:worker-meta', meta);
+  },
+  captureWorkerSnapshot: (frame: CaptureWorkerSnapshot) => {
+    ipcRenderer.send('capture:worker-snapshot', frame);
+  },
+  captureWorkerError: (message: string) => {
+    ipcRenderer.send('capture:worker-error', message);
+  },
+  captureWorkerState: (state: 'ready' | 'stopped') => {
+    ipcRenderer.send('capture:worker-state', state);
   },
   overlayUpdate: (state: OverlayState) =>
     ipcRenderer.invoke('overlay:update', state) as Promise<void>,
@@ -51,14 +87,28 @@ const api: LumenApi = {
     ipcRenderer.on('voice:event', listener);
     return () => ipcRenderer.removeListener('voice:event', listener);
   },
-  planWithGemini: (prompt: string, observation: DesktopObservation) =>
-    ipcRenderer.invoke('provider:gemini', { prompt, observation }) as Promise<Plan>,
-  planWithOpenCode: (prompt: string, observation: DesktopObservation) =>
-    ipcRenderer.invoke('provider:opencode', { prompt, observation }) as Promise<Plan>,
+  planWithGemini: (prompt: string, observation: DesktopObservation, replan?: ReplanContext) => {
+    const payload: Record<string, unknown> = { prompt, observation };
+    if (replan) payload.replan = replan;
+    return ipcRenderer.invoke('provider:gemini', payload) as Promise<Plan>;
+  },
+  planWithOpenCode: (prompt: string, observation: DesktopObservation, replan?: ReplanContext) => {
+    const payload: Record<string, unknown> = { prompt, observation };
+    if (replan) payload.replan = replan;
+    return ipcRenderer.invoke('provider:opencode', payload) as Promise<Plan>;
+  },
   listOpenCodeModels: (apiKey: string) =>
     ipcRenderer.invoke('opencode:models', { apiKey }) as Promise<OpenCodeModel[]>,
-  planWithCustomProvider: (profile, prompt, observation) =>
-    ipcRenderer.invoke('provider:custom', { profile, prompt, observation }) as Promise<Plan>,
+  planWithCustomProvider: (
+    profile,
+    prompt: string,
+    observation: DesktopObservation,
+    replan?: ReplanContext
+  ) => {
+    const payload: Record<string, unknown> = { profile, prompt, observation };
+    if (replan) payload.replan = replan;
+    return ipcRenderer.invoke('provider:custom', payload) as Promise<Plan>;
+  },
   testCustomProvider: (profile) =>
     ipcRenderer.invoke('custom:test', { profile }) as Promise<CustomProviderTestResult>,
   updateStatus: () => ipcRenderer.invoke('update:status') as Promise<UpdateState>,

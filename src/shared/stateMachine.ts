@@ -19,7 +19,9 @@ export function planNeedsApproval(plan: Plan | null): boolean {
 export function sessionReducer(state: SessionState, event: SessionEvent): SessionState {
   switch (event.type) {
     case 'SET_MODE': {
-      if (['executing', 'awaiting_approval', 'verifying'].includes(state.status)) return state;
+      if (['executing', 'replanning', 'awaiting_approval', 'verifying'].includes(state.status)) {
+        return state;
+      }
       return { ...state, mode: event.mode };
     }
     case 'START_LISTENING': {
@@ -36,6 +38,22 @@ export function sessionReducer(state: SessionState, event: SessionEvent): Sessio
     case 'START_PLANNING': {
       if (state.status !== 'listening') return state;
       return { ...state, status: 'planning' };
+    }
+    case 'START_REPLAN': {
+      if (!['executing', 'verifying'].includes(state.status)) return state;
+      return { ...state, status: 'replanning', approved: false, error: null };
+    }
+    case 'REPLAN_RECEIVED': {
+      if (state.status !== 'replanning') return state;
+      const needsApproval = state.mode === 'drive' && planNeedsApproval(event.plan);
+      return {
+        ...state,
+        status: needsApproval ? 'awaiting_approval' : 'executing',
+        plan: event.plan,
+        stepIndex: 0,
+        approved: false,
+        error: null
+      };
     }
     case 'PLAN_RECEIVED': {
       if (!['listening', 'planning'].includes(state.status)) return state;
@@ -85,5 +103,7 @@ export function sessionReducer(state: SessionState, event: SessionEvent): Sessio
 }
 
 export function isBusy(status: SessionState['status']): boolean {
-  return ['listening', 'planning', 'awaiting_approval', 'executing', 'verifying'].includes(status);
+  return ['listening', 'planning', 'replanning', 'awaiting_approval', 'executing', 'verifying'].includes(
+    status
+  );
 }

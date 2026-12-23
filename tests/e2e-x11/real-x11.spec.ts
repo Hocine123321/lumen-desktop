@@ -6,6 +6,8 @@ import {
   type Page
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -139,6 +141,73 @@ async function expectExit(
     wait(5000).then(() => 'timeout' as const)
   ]);
   expect(result).toBe(expectedCode);
+}
+
+async function startReplanProvider(): Promise<{
+  baseUrl: string;
+  requests: string[];
+  close: () => Promise<void>;
+}> {
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk: Buffer | string) => {
+      raw += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    });
+    request.on('end', () => {
+      requests.push(raw);
+      const replan = raw.includes('You are replanning the remaining steps');
+      const plan = replan
+        ? {
+            title: 'Retry OK',
+            summary: 'Click OK after replanning.',
+            warnings: [],
+            steps: [
+              {
+                kind: 'click',
+                label: 'Click the OK button',
+                target: { role: 'button', label: 'OK' },
+                requiresApproval: false,
+                risk: 'low',
+                verification: { kind: 'changed', timeoutMs: 1800 }
+              }
+            ]
+          }
+        : {
+            title: 'Missing first',
+            summary: 'Try a missing target first.',
+            warnings: [],
+            steps: [
+              {
+                kind: 'click',
+                label: 'Click the missing target',
+                target: { role: 'button', label: 'Missing target', exact: true },
+                requiresApproval: false,
+                risk: 'low',
+                verification: { kind: 'changed', timeoutMs: 800 }
+              }
+            ]
+          };
+      response.statusCode = 200;
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(plan) } }] }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+        server.closeAllConnections();
+      })
+  };
 }
 
 async function expectApprovalResolved(): Promise<void> {
@@ -279,6 +348,8 @@ test.describe.serial('Lumen real X11 session', () => {
     await expect(page.getByTestId('capture-mode')).toHaveText('screen', { timeout: 15_000 });
     await expect(page.getByTestId('capture-preview')).toBeVisible();
     await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
+    await expect(page.getByTestId('perception-status')).toContainText('x11');
+    await expect(page.getByTestId('perception-status')).toContainText('FPS');
     await wait(1300);
     await expect(page.getByTestId('capture-mode')).toHaveText('screen');
     await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
@@ -407,5 +478,44 @@ test.describe.serial('Lumen real X11 session', () => {
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('xdotool type');
     await expect(log).toContainText('Verified: scratch field shows "Lumen X11 note"');
+  });
+
+  test('replans after a missing target and finishes the original request', async () => {
+    test.setTimeout(120_000);
+    const mock = await startReplanProvider();
+    try {
+      const { exit } = await openTargetWindow();
+      await page.getByTestId('nav-settings').click();
+      await page.getByTestId('custom-provider-add').click();
+      await page.getByTestId('custom-provider-name').fill('Replan test planner');
+      await page.getByTestId('custom-provider-base-url').fill(mock.baseUrl);
+      await page.getByTestId('custom-provider-api-key').fill('replan-secret');
+      await page.getByTestId('custom-provider-model').fill('replan-model');
+      await page.getByTestId('custom-provider-format').selectOption('openai');
+      await page.getByTestId('custom-provider-save').click();
+      await page
+        .getByTestId('custom-provider-row')
+        .filter({ hasText: 'Replan test planner' })
+        .getByTestId('custom-provider-use')
+        .click();
+      await page.getByTestId('save-settings').click();
+      await expect(page.getByTestId('settings-save-status')).toContainText('Settings saved.');
+      await page.getByTestId('nav-session').click();
+      await page.getByTestId('mode-select').selectOption('drive');
+      await page.getByTestId('provider-select').selectOption('custom');
+      await page.getByTestId('request-input').fill('Click OK');
+      await page.getByTestId('plan-run').click();
+      await expectExit(exit, 103);
+      await expect(page.getByTestId('status')).toHaveText('done', { timeout: 45_000 });
+      const log = page.getByTestId('action-log');
+      await expect(log).toContainText('Replanning (1/2)');
+      await expect(log).toContainText('Replan: Retry OK');
+      await expect(log).toContainText('xdotool click on "OK"');
+      expect(mock.requests.length).toBeGreaterThanOrEqual(2);
+      expect(mock.requests[0]).toContain('Click OK');
+      expect(mock.requests[1]).toContain('You are replanning the remaining steps');
+    } finally {
+      await mock.close();
+    }
   });
 });

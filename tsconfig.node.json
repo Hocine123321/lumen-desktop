@@ -7,12 +7,14 @@
     "electron.vite.config.ts",
     "playwright.config.ts",
     "playwright.x11.config.ts",
+    "playwright.wayland.config.ts",
     "vitest.config.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
     "src/shared/**/*.ts",
     "tests/unit/**/*.ts",
     "tests/e2e/**/*.ts",
-    "tests/e2e-x11/**/*.ts"
+    "tests/e2e-x11/**/*.ts",
+    "tests/e2e-wayland/**/*.ts"
   ]
 }

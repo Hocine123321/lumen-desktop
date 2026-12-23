@@ -8,28 +8,42 @@ import type {
   Rect,
   ResolvedTarget,
   SemanticTarget,
+  TargetState,
   VerificationSpec
 } from '../shared/types';
 import {
   describeTarget,
   describeVerification,
   isScratchTarget,
-  normalizeText,
   roleLabel,
   sourceLabel,
   truncate
 } from '../shared/targets';
+import { checkTargetState } from '../shared/targetState';
 import type { ComputerDriver } from './driver/types';
-import { captureScreenshot, getActiveWindow, imageDifference, type Screenshot } from './desktop';
+import { imageDifference } from './desktop';
+import type { CaptureAccess, SnapshotFrame } from './liveCapture';
 import { ocrCrop, ocrImage } from './ocr';
-import { resolveTargetFromTargets } from './resolver';
+import { getPlatformActiveWindow } from './platform';
+import {
+  resolveTargetDetailed,
+  resolveTargetWithVision,
+  type TargetResolutionContext,
+  type TargetResolutionReport,
+  type VisionGrounder
+} from './resolver';
 
 export interface ActionContext {
   getDriver(): Promise<ComputerDriver>;
-  observe(): Promise<DesktopObservation>;
+  observe(options?: {
+    profile?: 'full' | 'fast';
+    targetHint?: SemanticTarget | null;
+  }): Promise<DesktopObservation>;
   invalidateObservation(): void;
   focusScratch(): Promise<void>;
   scratchTarget(): ResolvedTarget;
+  capture(): CaptureAccess;
+  vision?: VisionGrounder;
 }
 
 function delay(ms: number): Promise<void> {
@@ -103,7 +117,8 @@ function fixtureTarget(target: SemanticTarget): ResolvedTarget {
     window: target.window ?? 'Fixture desktop',
     bounds: { x: 140, y: 120, width: 160, height: 36 },
     source: 'accessibility',
-    confidence: 1
+    confidence: 1,
+    enabled: true
   };
 }
 
@@ -115,27 +130,130 @@ function needsScratchVerification(step: PlanStep): boolean {
 }
 
 export class ActionExecutor {
+  private cancelRequested = false;
+
   constructor(private readonly context: ActionContext) {}
+
+  cancelCurrent(): void {
+    this.cancelRequested = true;
+  }
+
+  private async delayUnlessCancelled(ms: number): Promise<boolean> {
+    const deadline = Date.now() + Math.max(0, ms);
+    while (Date.now() < deadline) {
+      if (this.cancelRequested) return false;
+      await delay(Math.min(50, Math.max(1, deadline - Date.now())));
+    }
+    return !this.cancelRequested;
+  }
+
+  private resolutionContext(observation: DesktopObservation): TargetResolutionContext {
+    return {
+      activeWindow: observation.activeWindow,
+      display: screen.getPrimaryDisplay().bounds,
+      vision: this.context.vision
+    };
+  }
+
+  async resolveTargetReport(
+    target: SemanticTarget | undefined,
+    driver?: ComputerDriver
+  ): Promise<TargetResolutionReport> {
+    if (!target) {
+      return {
+        target: null,
+        candidates: [],
+        confidence: 0,
+        ambiguous: false,
+        reason: 'No semantic target was provided.'
+      };
+    }
+    if (isScratchTarget(target)) {
+      const scratch = this.context.scratchTarget();
+      return {
+        target: scratch,
+        candidates: [scratch],
+        confidence: 1,
+        ambiguous: false,
+        reason: 'Matched Lumen scratch field.'
+      };
+    }
+    const effectiveDriver = driver ?? (await this.context.getDriver());
+    if (effectiveDriver.name === 'fixture') {
+      const fixture = fixtureTarget(target);
+      return {
+        target: fixture,
+        candidates: [fixture],
+        confidence: 1,
+        ambiguous: false,
+        reason: 'Matched fixture target.'
+      };
+    }
+
+    const cached = await this.context.observe({ profile: 'fast', targetHint: target });
+    const firstContext = this.resolutionContext(cached);
+    const first = resolveTargetDetailed(target, cached.targets, firstContext);
+    if (first.target) return first;
+    if (this.context.vision) {
+      const withVision = await resolveTargetWithVision(target, cached.targets, firstContext);
+      if (withVision.target) return withVision;
+    }
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      this.context.invalidateObservation();
+      if (!(await this.delayUnlessCancelled(attempt === 0 ? 120 : 240))) break;
+      const fresh = await this.context.observe({ profile: 'fast', targetHint: target });
+      const freshContext = this.resolutionContext(fresh);
+      const freshReport = resolveTargetDetailed(target, fresh.targets, freshContext);
+      if (freshReport.target) return freshReport;
+      if (this.context.vision) {
+        const withVision = await resolveTargetWithVision(target, fresh.targets, freshContext);
+        if (withVision.target) return withVision;
+      }
+    }
+    return {
+      target: null,
+      candidates: [],
+      confidence: 0,
+      ambiguous: false,
+      reason: `Could not resolve ${describeTarget(target)} via accessibility or OCR.`
+    };
+  }
 
   async resolveTarget(
     target: SemanticTarget | undefined,
     driver?: ComputerDriver
   ): Promise<ResolvedTarget | null> {
-    if (!target) return null;
-    if (isScratchTarget(target)) return this.context.scratchTarget();
-    const effectiveDriver = driver ?? (await this.context.getDriver());
-    if (effectiveDriver.name === 'fixture') return fixtureTarget(target);
+    return (await this.resolveTargetReport(target, driver)).target;
+  }
 
-    const cached = await this.context.observe();
-    const firstTry = resolveTargetFromTargets(target, cached.targets);
-    if (firstTry) return firstTry;
-
-    this.context.invalidateObservation();
-    const fresh = await this.context.observe();
-    return resolveTargetFromTargets(target, fresh.targets);
+  private async waitForEnabled(
+    target: SemanticTarget,
+    resolved: ResolvedTarget,
+    timeoutMs: number
+  ): Promise<ResolvedTarget> {
+    if (resolved.enabled !== false) return resolved;
+    const deadline = Date.now() + timeoutMs;
+    let current = resolved;
+    while (Date.now() < deadline) {
+      if (!(await this.delayUnlessCancelled(140))) return current;
+      this.context.invalidateObservation();
+      const observation = await this.context.observe({ profile: 'fast', targetHint: target });
+      const report = resolveTargetDetailed(
+        target,
+        observation.targets,
+        this.resolutionContext(observation)
+      );
+      if (report.target) {
+        current = report.target;
+        if (current.enabled !== false) return current;
+      }
+    }
+    return current;
   }
 
   async execute(step: PlanStep): Promise<ActionResult> {
+    this.cancelRequested = false;
     const driver = await this.context.getDriver();
     const fixture = driver.name === 'fixture';
 
@@ -144,7 +262,14 @@ export class ActionExecutor {
         typeof step.amount === 'number' && step.amount > 0
           ? Math.min(20, Math.round(step.amount)) * 1000
           : 800;
-      await delay(ms);
+      if (!(await this.delayUnlessCancelled(ms))) {
+        return {
+          ok: false,
+          verified: false,
+          detail: 'Cancelled by user.',
+          driver: driver.name
+        };
+      }
       return {
         ok: true,
         verified: true,
@@ -154,7 +279,8 @@ export class ActionExecutor {
     }
 
     if (step.kind === 'highlight') {
-      const target = await this.resolveTarget(step.target, driver);
+      const report = await this.resolveTargetReport(step.target, driver);
+      const target = report.target;
       return {
         ok: true,
         verified: true,
@@ -163,7 +289,11 @@ export class ActionExecutor {
           : 'No target resolved for the highlight.',
         driver: driver.name,
         target: target ?? undefined,
-        source: target?.source
+        source: target?.source,
+        confidence: report.confidence,
+        alternatives: report.ambiguous
+          ? report.candidates.slice(1).map((candidate) => truncate(candidate.label, 60))
+          : undefined
       };
     }
 
@@ -193,27 +323,59 @@ export class ActionExecutor {
     }
 
     let resolved: ResolvedTarget | null = null;
+    let resolution: TargetResolutionReport | null = null;
     if (step.target) {
-      resolved = await this.resolveTarget(step.target, driver);
+      resolution = await this.resolveTargetReport(step.target, driver);
+      resolved = resolution.target;
       if (!resolved) {
         return {
           ok: false,
           verified: false,
-          detail: `Could not resolve ${describeTarget(step.target)} via accessibility or OCR.`,
-          driver: driver.name
+          detail: resolution.reason,
+          driver: driver.name,
+          confidence: resolution.confidence,
+          alternatives: resolution.ambiguous
+            ? resolution.candidates.slice(1).map((candidate) => truncate(candidate.label, 60))
+            : undefined
         };
       }
+      if (!fixture && resolved.enabled === false && !isScratchTarget(step.target)) {
+        const enabled = await this.waitForEnabled(step.target, resolved, 600);
+        if (enabled.enabled === false) {
+          return {
+            ok: false,
+            verified: false,
+            detail: `Target "${truncate(resolved.label, 80)}" is disabled.`,
+            driver: driver.name,
+            target: resolved,
+            source: resolved.source,
+            confidence: resolution.confidence,
+            alternatives: resolution.ambiguous
+              ? resolution.candidates.slice(1).map((candidate) => truncate(candidate.label, 60))
+              : undefined
+          };
+        }
+        resolved = enabled;
+      }
     }
+    const alternatives =
+      resolution?.ambiguous && resolution.candidates.length > 1
+        ? resolution.candidates
+            .slice(1)
+            .map((candidate) => truncate(candidate.label, 60))
+            .filter((label) => label !== truncate(resolved?.label ?? '', 60))
+        : undefined;
+    const confidence = resolution?.confidence;
 
     const scratchType = step.kind === 'type' && isScratchTarget(step.target);
     const verification = step.verification;
     const scratchVerify = needsScratchVerification(step);
 
-    let beforeShot: Screenshot | null = null;
+    let beforeShot: SnapshotFrame | null = null;
     let beforeError = '';
     if (verification?.kind === 'changed' && !fixture) {
       try {
-        beforeShot = await captureScreenshot();
+        beforeShot = await this.context.capture().snapshot();
       } catch (error) {
         beforeError = errorMessage(error);
       }
@@ -221,9 +383,10 @@ export class ActionExecutor {
 
     const results: DriverResult[] = [];
     const run = async (action: DriverAction): Promise<boolean> => {
+      if (this.cancelRequested) return false;
       const result = await driver.run(action);
       results.push(result);
-      return result.ok;
+      return result.ok && !this.cancelRequested;
     };
     const failFromLast = (): string => results[results.length - 1]?.detail ?? 'Driver action failed.';
 
@@ -234,8 +397,11 @@ export class ActionExecutor {
       const text = step.text ?? '';
       if (scratchType) {
         await this.context.focusScratch();
-        await delay(120);
-        if (!(await run({ type: 'type', text, focusScratch: true }))) {
+        if (!(await this.delayUnlessCancelled(120))) {
+          ok = false;
+          failDetail = 'Cancelled by user.';
+        }
+        if (ok && !(await run({ type: 'type', text, focusScratch: true }))) {
           ok = false;
           failDetail = failFromLast();
         }
@@ -252,7 +418,10 @@ export class ActionExecutor {
             ok = false;
             failDetail = failFromLast();
           }
-          if (ok) await delay(120);
+          if (ok && !(await this.delayUnlessCancelled(120))) {
+            ok = false;
+            failDetail = 'Cancelled by user.';
+          }
         }
         if (ok && !(await run({ type: 'type', text }))) {
           ok = false;
@@ -283,7 +452,10 @@ export class ActionExecutor {
           ok = false;
           failDetail = failFromLast();
         }
-        if (ok) await delay(80);
+        if (ok && !(await this.delayUnlessCancelled(80))) {
+          ok = false;
+          failDetail = 'Cancelled by user.';
+        }
       }
       const amount =
         typeof step.amount === 'number' ? clamp(Math.trunc(step.amount), -20, 20) : 1;
@@ -340,10 +512,12 @@ export class ActionExecutor {
       return {
         ok: false,
         verified: false,
-        detail: truncate(failDetail, 240),
+        detail: this.cancelRequested ? 'Cancelled by user.' : truncate(failDetail, 240),
         driver: driver.name,
         target: resolved ?? undefined,
-        source: resolved?.source
+        source: resolved?.source,
+        confidence,
+        alternatives
       };
     }
 
@@ -370,7 +544,9 @@ export class ActionExecutor {
         detail: `${detail}.`,
         driver: driver.name,
         target: resolved ?? undefined,
-        source: resolved?.source
+        source: resolved?.source,
+        confidence,
+        alternatives
       };
     }
 
@@ -381,7 +557,9 @@ export class ActionExecutor {
         detail: `${detail}. Verification runs in the scratch field.`,
         driver: driver.name,
         target: resolved ?? undefined,
-        source: resolved?.source
+        source: resolved?.source,
+        confidence,
+        alternatives
       };
     }
 
@@ -398,7 +576,9 @@ export class ActionExecutor {
       detail,
       driver: driver.name,
       target: resolved ?? undefined,
-      source: resolved?.source
+      source: resolved?.source,
+      confidence,
+      alternatives
     };
   }
 
@@ -406,7 +586,7 @@ export class ActionExecutor {
     step: PlanStep,
     verification: VerificationSpec,
     resolved: ResolvedTarget | null,
-    beforeShot: Screenshot | null,
+    beforeShot: SnapshotFrame | null,
     beforeError: string
   ): Promise<{ verified: boolean; summary: string }> {
     const timeoutMs = Math.min(5000, Math.max(200, verification.timeoutMs ?? 1500));
@@ -426,8 +606,9 @@ export class ActionExecutor {
       let lastRatio = 0;
       let lastError = '';
       for (;;) {
+        if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
-          const after = await captureScreenshot();
+          const after = await this.context.capture().snapshot();
           lastRatio = this.differenceInRegion(beforeShot, after, display, region);
           if (lastRatio >= threshold) {
             return {
@@ -439,7 +620,9 @@ export class ActionExecutor {
           lastError = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        await delay(220);
+        if (!(await this.delayUnlessCancelled(120))) {
+          return { verified: false, summary: 'cancelled' };
+        }
       }
       if (lastError) {
         return {
@@ -455,17 +638,20 @@ export class ActionExecutor {
 
     if (verification.kind === 'screenText') {
       const expectedRaw = verification.text ?? '';
-      const expected = normalizeText(expectedRaw);
-      if (!expected) return { verified: false, summary: 'no expected screen text was specified' };
+      if (!expectedRaw.trim()) {
+        return { verified: false, summary: 'no expected screen text was specified' };
+      }
+      const expected = normalizeForVerify(expectedRaw);
       let lastNote = '';
       for (;;) {
+        if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
-          const shot = await captureScreenshot();
+          const shot = await this.context.capture().snapshot();
           const ocr = await ocrImage(shot.image);
           if (ocr.status === 'unavailable') {
             lastNote = ocr.notice ?? 'OCR unavailable';
           } else {
-            const screenText = normalizeText(ocr.targets.map((target) => target.label).join(' '));
+            const screenText = normalizeForVerify(ocr.targets.map((target) => target.label).join(' '));
             if (screenText.includes(expected)) {
               return {
                 verified: true,
@@ -478,7 +664,9 @@ export class ActionExecutor {
           lastNote = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        await delay(250);
+        if (!(await this.delayUnlessCancelled(180))) {
+          return { verified: false, summary: 'cancelled' };
+        }
       }
       return {
         verified: false,
@@ -490,8 +678,10 @@ export class ActionExecutor {
 
     if (verification.kind === 'targetText') {
       const expectedRaw = verification.text ?? '';
-      const expected = normalizeText(expectedRaw);
-      if (!expected) return { verified: false, summary: 'no expected target text was specified' };
+      if (!expectedRaw.trim()) {
+        return { verified: false, summary: 'no expected target text was specified' };
+      }
+      const expected = normalizeForVerify(expectedRaw);
       let target = resolved;
       if (verification.target) {
         const verifiedTarget = await this.resolveTarget(verification.target);
@@ -500,8 +690,9 @@ export class ActionExecutor {
       const display = screen.getPrimaryDisplay().bounds;
       let lastNote = '';
       for (;;) {
+        if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
-          const shot = await captureScreenshot();
+          const shot = await this.context.capture().snapshot();
           if (target) {
             const cropArea = expandRect(target.bounds, 16);
             const cropRect = imageRectFor(cropArea, display, shot.image.getSize());
@@ -512,7 +703,7 @@ export class ActionExecutor {
               if (ocr.status === 'unavailable') {
                 lastNote = ocr.notice ?? 'OCR unavailable';
               } else {
-                const text = normalizeText(ocr.targets.map((entry) => entry.label).join(' '));
+                const text = normalizeForVerify(ocr.targets.map((entry) => entry.label).join(' '));
                 if (text.includes(expected)) {
                   return {
                     verified: true,
@@ -527,7 +718,7 @@ export class ActionExecutor {
             if (ocr.status === 'unavailable') {
               lastNote = ocr.notice ?? 'OCR unavailable';
             } else {
-              const text = normalizeText(ocr.targets.map((entry) => entry.label).join(' '));
+              const text = normalizeForVerify(ocr.targets.map((entry) => entry.label).join(' '));
               if (text.includes(expected)) {
                 return {
                   verified: true,
@@ -541,7 +732,9 @@ export class ActionExecutor {
           lastNote = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        await delay(240);
+        if (!(await this.delayUnlessCancelled(160))) {
+          return { verified: false, summary: 'cancelled' };
+        }
       }
       return {
         verified: false,
@@ -553,20 +746,25 @@ export class ActionExecutor {
 
     if (verification.kind === 'windowTitle') {
       const expectedRaw = verification.text ?? '';
-      const expected = normalizeText(expectedRaw);
-      if (!expected) return { verified: false, summary: 'no expected window title was specified' };
+      if (!expectedRaw.trim()) {
+        return { verified: false, summary: 'no expected window title was specified' };
+      }
+      const expected = normalizeForVerify(expectedRaw);
       let lastTitle = '';
       for (;;) {
-        const active = await getActiveWindow();
+        if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
+        const active = await getPlatformActiveWindow();
         lastTitle = active?.title ?? '';
-        if (normalizeText(lastTitle).includes(expected)) {
+        if (normalizeForVerify(lastTitle).includes(expected)) {
           return {
             verified: true,
             summary: `active window title contains "${truncate(expectedRaw, 48)}"`
           };
         }
         if (Date.now() >= deadline) break;
-        await delay(200);
+        if (!(await this.delayUnlessCancelled(160))) {
+          return { verified: false, summary: 'cancelled' };
+        }
       }
       return {
         verified: false,
@@ -576,12 +774,52 @@ export class ActionExecutor {
       };
     }
 
+    if (verification.kind === 'targetState') {
+      const desired = verification.state ?? 'present';
+      const targetSpec = verification.target ?? step.target;
+      if (!targetSpec) {
+        return { verified: false, summary: 'no target specified for targetState' };
+      }
+      let lastNote = '';
+      for (;;) {
+        if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
+        try {
+          const observation = await this.context.observe({
+            profile: 'fast',
+            targetHint: targetSpec
+          });
+          const report = resolveTargetDetailed(
+            targetSpec,
+            observation.targets,
+            this.resolutionContext(observation)
+          );
+          const stateResult = checkTargetState(desired, report.target);
+          if (stateResult.ok) {
+            return { verified: true, summary: stateResult.summary };
+          }
+          lastNote = stateResult.summary;
+        } catch (error) {
+          lastNote = errorMessage(error);
+        }
+        if (Date.now() >= deadline) break;
+        if (!(await this.delayUnlessCancelled(160))) {
+          return { verified: false, summary: 'cancelled' };
+        }
+      }
+      return {
+        verified: false,
+        summary: `target state "${desired}" was not observed${
+          lastNote ? ` (${truncate(lastNote, 90)})` : ''
+        }`
+      };
+    }
+
     return { verified: false, summary: 'unknown verification kind' };
   }
 
   private differenceInRegion(
-    before: Screenshot,
-    after: Screenshot,
+    before: SnapshotFrame,
+    after: SnapshotFrame,
     display: Rect,
     region: Rect | null
   ): number {
@@ -598,4 +836,12 @@ export class ActionExecutor {
     }
     return imageDifference(before.image.crop(beforeRect), after.image.crop(afterRect));
   }
+}
+
+function normalizeForVerify(value: string): string {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
 }
