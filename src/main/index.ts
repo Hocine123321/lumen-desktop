@@ -475,17 +475,28 @@ function registerIpc(): void {
   });
 }
 
+function mediaPermissionAllowed(webContents: Electron.WebContents | null): boolean {
+  if (!webContents) return true;
+  if (mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents) {
+    return true;
+  }
+  try {
+    const url = webContents.getURL();
+    return url.includes('capture.html') || url.includes('captureWorker');
+  } catch {
+    return false;
+  }
+}
+
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    const isMainWindow =
-      mainWindow !== null && !mainWindow.isDestroyed() && webContents === mainWindow.webContents;
-    callback(isMainWindow && permission === 'media');
+    const allowedPermission = permission === 'media' || permission === 'display-capture';
+    callback(allowedPermission && mediaPermissionAllowed(webContents));
   });
   session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-    if (permission !== 'media') return false;
-    if (!mainWindow || mainWindow.isDestroyed()) return false;
-    return webContents === null || webContents === mainWindow.webContents;
+    if (permission !== 'media' && permission !== 'display-capture') return false;
+    return webContents === null || mediaPermissionAllowed(webContents);
   });
   session.defaultSession.setDisplayMediaRequestHandler(
     async (_request, callback) => {

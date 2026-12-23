@@ -1,4 +1,4 @@
-import { BrowserWindow, desktopCapturer, ipcMain, nativeImage, screen } from 'electron';
+import { BrowserWindow, ipcMain, nativeImage, screen } from 'electron';
 import path from 'node:path';
 import type {
   CaptureFrame,
@@ -438,33 +438,31 @@ export class LiveCaptureService implements CaptureAccess {
   private async fallbackTick(): Promise<void> {
     if (!this.running) return;
     try {
-      const display = screen.getPrimaryDisplay().bounds;
-      const scale = Math.min(
-        PREVIEW_MAX_WIDTH / Math.max(1, display.width),
-        PREVIEW_MAX_HEIGHT / Math.max(1, display.height),
-        1
-      );
-      const width = Math.max(1, Math.round(display.width * scale));
-      const height = Math.max(1, Math.round(display.height * scale));
-      const sources = await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width, height }
-      });
-      const source =
-        sources.find((entry) => entry.display_id === String(screen.getPrimaryDisplay().id)) ??
-        sources[0];
+      const shot = await desktopCapturerScreenshot();
       if (!this.running) return;
-      if (!source || source.thumbnail.isEmpty()) throw new Error('No screen source returned.');
       const now = Date.now();
-      const size = source.thumbnail.getSize();
       const snapshot: SnapshotFrame = {
-        image: source.thumbnail,
-        width: size.width,
-        height: size.height,
+        image: shot.image,
+        width: shot.width,
+        height: shot.height,
         timestamp: now
       };
       this.storeSnapshot(snapshot);
-      const jpeg = source.thumbnail.toJPEG(72);
+      const previewScale = Math.min(
+        PREVIEW_MAX_WIDTH / Math.max(1, shot.width),
+        PREVIEW_MAX_HEIGHT / Math.max(1, shot.height),
+        1
+      );
+      const preview =
+        previewScale < 1
+          ? shot.image.resize({
+              width: Math.max(1, Math.round(shot.width * previewScale)),
+              height: Math.max(1, Math.round(shot.height * previewScale)),
+              quality: 'good'
+            })
+          : shot.image;
+      const previewSize = preview.getSize();
+      const jpeg = preview.toJPEG(72);
       this.stateValue = {
         ...this.stateValue,
         status: 'degraded',
@@ -476,10 +474,10 @@ export class LiveCaptureService implements CaptureAccess {
       this.refreshNotice();
       this.emitState(true);
       this.options.onPreview({
-        sourceName: source.name || 'Screen',
+        sourceName: 'Screen',
         dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
-        width: size.width,
-        height: size.height,
+        width: previewSize.width,
+        height: previewSize.height,
         timestamp: now,
         mode: 'screen'
       });

@@ -4,13 +4,14 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 
 ## What the prototype proves
 
-- [x] Electron app runs on Linux x64 X11/XWayland with `--ozone-platform=x11`.
-- [x] Continuous `desktopCapturer` screen preview (~2 FPS JPEG), with fixture fallback for CI/headless.
-- [x] Semantic observation: active window via `xdotool`, accessibility targets via AT-SPI over D-Bus, and OCR fallback via `tesseract` TSV parsing.
-- [x] Accessibility-first target resolution with OCR fallback, semantic roles/labels, and visible-target filtering.
-- [x] Transparent click-through overlay with highlight rectangle and status pill.
-- [x] Real `xdotool` clicks, typing, keys, and scrolling; fixture driver for deterministic tests.
-- [x] Post-action verification: screen change, screen text, target text, and window title; failures stop the session.
+- [x] Electron app runs on Linux x64 with X11/XWayland or native Wayland (`--ozone-platform` selected from the session; `LUMEN_FORCE_X11=1` forces X11).
+- [x] Live capture worker using `getDisplayMedia` (XDG desktop portal PipeWire on Wayland, Electron screen source on X11): 15–30 FPS change metadata with adaptive downshift, bounded in-memory snapshots, coalesced preview, fixture fallback, and a slower degraded desktopCapturer fallback.
+- [x] Semantic observation: active window via `xdotool` on X11 or AT-SPI on Wayland, accessibility targets and state signals via AT-SPI over D-Bus, OCR fallback via `tesseract` TSV parsing, and a de-duplicated active-window-aware UI graph.
+- [x] Accessibility-first target resolution with OCR fallback, an optional vision adapter seam, resolution retries, disabled-target waits, ambiguity/alternative reporting, and confidence scoring.
+- [x] Transparent click-through overlay with highlight rectangle and status pill (best-effort positioning on Wayland).
+- [x] Real `xdotool` (X11) and `ydotool` (Wayland) clicks, typing, keys, and scrolling; fixture driver for deterministic tests.
+- [x] Post-action verification: live screen change, screen text, target text, target state (present, absent, enabled, disabled, focused, checked, unchecked), and window title; failures trigger bounded automatic replanning or stop with a clear error.
+- [x] Bounded control loop: up to 2 replans, max 4 steps per replanned plan, max 12 executed steps, signature-based screen-change detection between steps, approval gate reuse for replanned send/delete steps, low-confidence auto-pick with logged alternatives, and Stop cancellation of the active action/verification wait.
 - [x] Pause for approval on send/delete in Drive mode; read-only and dry-run skip real input.
 - [x] Live text-only Gemini planner as the default provider and OpenCode Console as a selectable planner (default non-OpenAI `qwen3.8-omni-flash`, model refresh, clear errors); no OpenAI model or key.
 - [x] Custom AI provider profiles in Settings: add, edit, delete, and select local profiles with name, base URL, API key, model, OpenAI-style chat completions or Gemini-style generateContent format, optional headers, and an inline Test connection result; profiles and keys stay local and are never logged.
@@ -20,7 +21,8 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Clear session, approval, and error states; action log with target source and verification evidence.
 - [x] Redesigned UI/UX: focused Session sidebar, readable plan and transcript workspace, dedicated Settings area for providers and updates, icons, keyboard-accessible tabs, responsive layout, and improved visual hierarchy, typography, form, loading, empty, error, approval, and update states.
 - [x] Stop button, Esc-twice stop (window focused), global shortcut path.
-- [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (OCR targeting of a Tk target window + `xdotool` clicks/typing + approval + scratch DOM verification).
+- [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (live perception metrics, OCR/AT-SPI targeting of Tk and GTK targets, `xdotool` clicks/typing, approval, scratch DOM verification, automatic replan).
+- [x] Native Wayland e2e under headless sway + xdg-desktop-portal-wlr + PipeWire + ydotool: live PipeWire capture and GTK Wayland target click.
 - [x] GitHub Actions Linux x64 AppImage and `.deb` artifacts with checksums.
 
 ## CI acceptance
@@ -28,10 +30,11 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 `.github/workflows/ci.yml` must pass:
 
 - `pnpm typecheck`
-- `pnpm test` (Vitest unit tests, including resolver and OCR TSV parsing)
+- `pnpm test` (Vitest unit tests, including resolver/UI graph, frame diff, control loop, target state, ydotool builder, and OCR TSV parsing)
 - `pnpm build`
 - `xvfb-run -a pnpm test:e2e` (Playwright Electron, fixture capture/driver, scripted provider)
 - Real X11 e2e under Xvfb (1920×1080) + openbox + `dbus-run-session`, with `tesseract-ocr`, `python3-tk` (test target window), `at-spi2-core`, and `xdotool`
+- Wayland e2e under headless sway + `xdg-desktop-portal-wlr` + PipeWire/WirePlumber + `ydotool`, with a GTK Wayland target
 
 `.github/workflows/release.yml` must upload:
 
@@ -62,22 +65,25 @@ Use a test account and a non-production machine. Keep password managers closed.
 14. Open **Settings → Updates**, choose stable or beta and save settings, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
 15. Resize the window and navigate between **Session** and **Settings** with the keyboard: confirm tabs, controls, empty/loading/error/approval states, and focus outlines remain usable at narrow widths.
 16. Save a Gemini API key, return to **Session**, and hold **Hold to talk** (or turn on **Continuous**) and say a short request such as `Show me where to click`. Confirm the Voice steering panel shows Connecting/Listening/Speaking states, live user and model transcripts appear, speaking during a reply stops playback (barge-in), **Mute** pauses microphone input, **Stop voice** ends the session and releases the microphone, and the finalized transcript runs through the normal observation, plan, and approval path. With no Gemini key, confirm the panel and transcript show the clear missing-key error before any microphone permission is needed.
+17. Start capture and confirm the Perception row shows the selected backend/platform, FPS, frame age, and dropped frames. Run a task whose first plan targets a missing control: confirm Lumen logs a replan, re-observes, and finishes with the corrected plan, and that a replanned send/delete still waits for approval. Press **Stop session** during verification and confirm the active wait cancels promptly.
+18. On a native Wayland session with `xdg-desktop-portal`, PipeWire, and `ydotool`, confirm **Start capture** shows `wayland` and `display-media`, the preview updates, and clicking a Wayland GTK window works with `ydotool` (overlay positioning is best-effort).
 
 ## Known limitations to carry into Plan 2
 
-- Linux x64 only; X11/XWayland only; Wayland-native deferred.
-- Preview is a continuous ~2 FPS JPEG thumbnail stream, not a 60 FPS video stream.
-- Accessibility depends on target apps exposing AT-SPI; OCR fallback is line-level, not a vision model.
-- Verification is bounded (screen diff, OCR, window title); invisible changes may report unverified.
-- Approval is a plan-level gate before execution; no per-step re-approval yet.
+- Linux x64 only; cross-platform builds are still deferred. Native Wayland capture uses the XDG desktop portal + PipeWire with `ydotool`; overlay positioning on Wayland is best-effort.
+- Live capture runs at 15–30 FPS for change metadata with adaptive downshift and bounded in-memory snapshots; the preview is coalesced and the desktopCapturer fallback is slower/degraded. Only the primary display is supported.
+- Accessibility depends on target apps exposing AT-SPI; OCR fallback is line-level, not a vision model. The vision grounding adapter seam is present but no vision model is configured.
+- Verification is bounded (live snapshot diff, OCR, target state, window title); invisible changes may report unverified.
+- Automatic replanning is bounded to 2 replans/4 steps each/12 total steps and picks low-confidence targets automatically; no target confirmation step.
+- Approval is a plan-level gate before execution (reused for replanned send/delete steps); no per-step re-approval yet.
 - Voice steering requires a Gemini API key and streams microphone audio to Gemini Live 1 while active; finalized transcripts go through the existing text planner and approval path, and raw audio is not stored. No local/on-device STT or wake-word fallback yet.
 - AppImage updates are signed, staged, health-checked, and reversible; deb builds only download and verify the package for the system package manager. Auto-update is AppImage-only, and persistent signing requires the `LUMEN_SIGNING_PRIVATE_KEY` secret. No enterprise SSO/DLP/audit export.
 - API key is stored in local `settings.json` (documented limitation), not OS keychain yet.
 
 ## Handoff inputs for Plan 2 (polished rewrite)
 
-- Decide native Wayland support (PipeWire/portal + `ydotool`/`uinput`) and arm64/Windows/macOS builds.
-- Upgrade preview to live video/high-FPS capture and add richer action verification.
+- Extend native Wayland support (multi-monitor/HiDPI, layer-shell overlay helper) and arm64/Windows/macOS builds.
+- Upgrade capture preview to live video/high-FPS where supported and add richer action verification/vision grounding.
 - Add per-step approvals, prompt-injection firewall, allowlists, audit/replay, retention/ZDR.
 - Add on-device STT/local voice fallback, wake-word support, and richer barge-in/VAD tuning.
 - Replace local settings API key with OS keychain storage.

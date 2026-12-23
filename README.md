@@ -1,18 +1,19 @@
 # Lumen
 
-**Lumen** is a Linux desktop control harness: continuous real screen capture, accessibility-first semantic targeting (AT-SPI) with OCR fallback, verified mouse/keyboard actions, approval gates for send/delete, live text-only planners (Gemini 4 Neon, OpenCode Console, and custom provider profiles), Gemini Live 1 voice steering, and a scripted test mode. It uses **no OpenAI models**.
+**Lumen** is a Linux desktop control harness: a bounded live screen capture and perception loop, accessibility-first semantic targeting (AT-SPI) with OCR fallback, active-window-aware UI graph resolution, verified mouse/keyboard actions, bounded automatic replanning, approval gates for send/delete, live text-only planners (Gemini 4 Neon, OpenCode Console, and custom provider profiles), Gemini Live 1 voice steering, and a scripted test mode. It uses **no OpenAI models**.
 
 This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite.
 
 ## What works
 
-- Electron app for **Linux x64**, forced to X11/XWayland (`--ozone-platform=x11`).
+- Electron app for **Linux x64** with native Wayland or X11/XWayland sessions (`--ozone-platform` selected from the session; `LUMEN_FORCE_X11=1` forces X11).
 - Two-view interface: a focused **Session** sidebar, a readable plan and transcript workspace, and a dedicated **Settings** area for providers and updates, with icons, keyboard tab navigation, responsive layout, and clear empty, loading, error, approval, and update states.
-- Continuous `desktopCapturer` screen preview (JPEG frames, no raw media retained) with a deterministic fixture fallback for CI/headless.
-- Semantic targeting: **accessibility tree first** (AT-SPI over D-Bus), **OCR fallback** (`tesseract`), with visible targets ranked and resolved to real screen bounds.
-- Transparent, always-on-top, click-through overlay with a highlight box and status pill.
-- `xdotool` action driver for clicks, typing, keys, and scrolling; fixture driver for deterministic CI tests.
-- Every driver step can be **verified**: screen change, screen text, target text, or window title; unverified steps stop the session with a clear error.
+- Live capture worker: `getDisplayMedia` with the XDG portal PipeWire path on Wayland and the Electron screen source on X11, change-detection metadata at 15–30 FPS (adaptive 30→20→12→8), bounded in-memory snapshots, coalesced preview frames, and a deterministic fixture or slower desktopCapturer fallback marked in the perception status.
+- Semantic targeting: a de-duplicated UI graph built from **accessibility first** (AT-SPI over D-Bus), **OCR fallback** (`tesseract`), and an optional vision adapter seam; active-window/app preference, enabled/focused/selected/checked state signals, and visible targets ranked and resolved to real screen bounds.
+- Transparent, always-on-top, click-through overlay with a highlight box and status pill (best-effort overlay positioning on native Wayland).
+- `xdotool` action driver on X11 and `ydotool` action driver on Wayland for clicks, typing, keys, and scrolling; fixture driver for deterministic CI tests.
+- Every driver step can be **verified**: screen change (live snapshot diff), screen text, target text, target state (present, absent, enabled, disabled, focused, checked, unchecked), or window title; failed steps trigger a bounded automatic replan or a clear error.
+- **Bounded control loop:** resolution retries, a disabled-target wait, execution-to-unverified detection without blind destructive repeats, up to 2 automatic replans (max 4 steps each, max 12 executed steps), and approval-gated replan steps that reuse the approval modal. Low-confidence targets pick the best candidate and log alternatives instead of pausing; Stop cancels the active action and ignores late results.
 - Send and delete steps **pause for approval** in Drive mode; read-only and dry-run sessions never execute input.
 - **Live planners:** Gemini 4 Neon (text-only) is the default provider; OpenCode Console is selectable with a non-OpenAI default model (`qwen3.8-omni-flash`); user-defined custom provider profiles can use OpenAI-style chat completions or Gemini-style generateContent. Lumen sends the request and the semantic desktop observation (no screenshot) to the selected planner.
 - **Custom provider profiles:** add, edit, delete, and select local profiles in Settings with name, base URL, API key, model, request format, and optional headers; Test connection reports success or failure inline.
@@ -27,7 +28,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 
 ### From source
 
-Requirements: Linux x64 with an X11 or XWayland session, Node.js 22+, pnpm 11, `xdotool` for real input, `tesseract` for OCR fallback, and a desktop accessibility bus (AT-SPI) for accessibility targeting.
+Requirements: Linux x64 with an X11/XWayland or Wayland session, Node.js 22+, pnpm 11, `xdotool` for X11 input (or `ydotool` and the XDG desktop portal/PipeWire for Wayland input and capture), `tesseract` for OCR fallback, and a desktop accessibility bus (AT-SPI) for accessibility targeting.
 
 ```bash
 corepack enable
@@ -40,6 +41,8 @@ Install the runtime tools first if needed:
 
 ```bash
 sudo apt install xdotool tesseract-ocr at-spi2-core
+# Native Wayland capture and input also need:
+sudo apt install xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber ydotool
 ```
 
 Most desktop sessions already run the accessibility bus. If it is missing, Lumen reports the accessibility status in the observation summary and falls back to OCR-only.
@@ -67,18 +70,18 @@ For Debian/Ubuntu:
 sudo apt install ./lumen_amd64.deb
 ```
 
-The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, and the Electron runtime libraries. If an AppImage launch lacks `xdotool` or `tesseract`, Lumen falls back to the fixture driver / OCR-only mode and says so in the action log.
+The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, and the Electron runtime libraries. If an AppImage launch lacks `xdotool` or `tesseract`, Lumen falls back to the fixture driver / OCR-only mode and says so in the action log. On native Wayland, confirm `xdg-desktop-portal`, a screen-cast backend, PipeWire, and `ydotool` are available; if live capture cannot start, Lumen falls back to desktopCapturer polling and marks perception as degraded, and if ydotool is unavailable the driver reports a clear error.
 
 ## Use the live session
 
 1. Open **Settings** from the top navigation and paste a Gemini API key and/or an OpenCode API key, then click **Save settings** in the top bar. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list; custom profiles live under **Settings → Providers**.
 2. Return to **Session** and choose a mode in the left sidebar. **Read only** observes and highlights; **Dry run** resolves targets and logs actions without sending them; **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
-3. Click **Start capture** in the Session sidebar to see the continuous live desktop preview.
+3. Click **Start capture** in the Session sidebar to start the live desktop preview. The Perception row under Live capture shows the backend (`display-media`, `desktop-capturer`, or `fixture`), platform (`x11` or `wayland`), FPS, frame age, dropped frames, and any capture notice.
 4. Describe a task in the request box, for example `Click OK`, or `Type "hello" into the scratch field`, then click **Plan & run**.
 5. For voice steering, save a Gemini API key, then hold **Hold to talk** or turn on **Continuous** in the Voice steering panel. The panel shows Connecting/Listening/Speaking/Muted/Error states and live You/Gemini Live transcripts. Speak during a reply to stop playback (barge-in), use **Mute** to pause microphone input, and **Stop voice** to end the session. When an utterance finishes, the transcript fills the Task field and starts the same plan/approval path, or stays in the Task field if a session is already active.
-6. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and transcript.
+6. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets (preferring the active window and enabled controls), and executes the steps. Every step reports its target source, confidence, alternatives, and verification result in the plan and transcript. If a target disappears, a step fails, or the desktop changes significantly between steps, Lumen automatically replans the remaining work up to twice; replanned send/delete steps pause for approval again in Drive mode.
 7. If a send or delete step needs approval, review the target in the approval modal and choose **Approve** or **Deny**.
-8. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Errors stop the session and stay visible until the next run.
+8. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Stop now also cancels the active verification/action wait. Errors stop the session and stay visible until the next run.
 
 Global shortcuts: `Ctrl/Cmd+Shift+Space` toggles a session run, `Ctrl/Cmd+Shift+X` stops. Shortcuts are disabled in the Playwright runs.
 
@@ -169,12 +172,16 @@ pnpm build
 xvfb-run -a pnpm test:e2e
 # Real X11 session with xdotool, tesseract, a Tk target window, and a D-Bus accessibility bus:
 pnpm test:e2e:x11
+# Native Wayland session with headless sway, xdg-desktop-portal-wlr, PipeWire, and ydotool:
+bash scripts/run-wayland-e2e.sh
 pnpm dist:linux
 ```
 
+Run the Wayland e2e under a D-Bus session (`dbus-run-session -- bash scripts/run-wayland-e2e.sh`) with `ydotoold` and `/dev/uinput` available.
+
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers real screen capture, OCR targeting of a Tk target dialog, read-only and dry-run safety checks, approval approve and deny paths, a real GTK dialog click with OCR/accessibility fallback, `xdotool` clicks and typing, and DOM verification of the scratch field.
+- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers live capture metrics, OCR/AT-SPI targeting of Tk and GTK targets, read-only and dry-run safety checks, approval approve and deny paths, a real GTK dialog click, `xdotool` clicks and typing, DOM verification of the scratch field, and an automatic replan after a missing target. A separate Wayland job runs headless sway with the XDG desktop portal, PipeWire, and ydotool to verify native capture and input.
 - `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes, signs them with checksums and provenance, attests build provenance, and uploads them as workflow artifacts.
 - `.github/workflows/release.yml` runs on every push to `main` and on `v*` tags. For each new main commit it bumps the minor version with `scripts/next-release-version.mjs`, commits the package version, verifies the tag/version, builds, signs, attests, publishes a GitHub Release (pre-releases for beta tags), and publishes the channel feed. Automatic per-commit releases are live; the latest is on the repository's Releases page.
 - `.github/workflows/channel.yml` manually publishes or rolls back a stable/beta channel at a chosen rollout percentage.
@@ -182,12 +189,11 @@ GitHub Actions:
 
 ## Known limitations (on purpose)
 
-- Linux x64 only; no Windows/macOS/arm64 build yet.
-- X11/XWayland only; native Wayland is deferred. The main process forces `ozone-platform=x11`.
-- Preview is a continuous ~2 FPS JPEG thumbnail stream, not a 60 FPS video stream.
+- Linux x64 only; no Windows/macOS/arm64 build yet. Native Wayland capture uses the XDG desktop portal and PipeWire with ydotool input; overlay positioning is best-effort on Wayland. X11/XWayland uses xdotool.
+- Capture metadata targets 15–30 FPS (adaptive downshift) with at most two full snapshots in memory; the renderer preview is coalesced rather than a 60 FPS video stream, and the desktopCapturer fallback is slower and marked degraded. Only the primary display is supported; multi-monitor selection is deferred.
 - Accessibility coverage depends on the target app exposing AT-SPI; apps without it fall back to OCR.
-- OCR is line-level text recognition via `tesseract`; it is not a vision model and may miss small or stylized controls.
-- Verification is bounded (screen diff, OCR text, window title); actions that produce no visible change can be reported as unverified.
+- OCR is line-level text recognition via `tesseract`; it is not a vision model and may miss small or stylized controls. The vision grounding adapter seam is present but no vision model is configured yet.
+- Verification is bounded (live screen diff, OCR text, target state, window title); invisible changes may report unverified. Automatic replanning is bounded to two replans and twelve total steps and does not ask before choosing a low-confidence target.
 - Send/delete approval is a per-plan gate before execution; there is no per-step re-approval yet.
 - Voice steering requires a Gemini Live 1 session with a Gemini API key (the saved Gemini key or `GEMINI_API_KEY`); microphone audio streams directly to Google while voice is active and is not written to local disk. Finalized spoken transcripts go through the existing text planner and approval path rather than acting as a separate planner. There is no local/on-device STT or wake-word fallback yet.
 - No OpenAI models or packages. Gemini 4 Neon, OpenCode Console, and user-defined custom profiles are the live planners.
@@ -205,18 +211,23 @@ GitHub Actions:
 - `src/main/resolver.ts` — accessibility-first semantic target ranking and resolution.
 - `src/main/actions.ts` — semantic action execution and verification.
 - `src/main/updateManager.ts` — signed update checks, staged rollout, install/rollback, and post-update health checks.
+- `src/main/liveCapture.ts` — live capture worker lifecycle, bounded snapshots, change sequence, perception state, and fallbacks.
+- `src/main/platform.ts` / `driver/ydotool.ts` — session detection, active-window provider, and Wayland input driver.
 - `src/main/voice.ts` — Gemini Live 1 WebSocket session, setup payload, and server message normalization.
+- `src/renderer/src/captureWorker.ts` / `capture.html` — hidden getDisplayMedia capture worker and PipeWire/X11 frame loop.
 - `src/renderer/src/voiceAudio.ts` / `voiceEngine.ts` — PCM conversion, transcript accumulation, microphone capture, VAD barge-in, and audio playback.
-- `src/shared/updates.ts` / `updateSchemas.ts` — update version/rollout logic and manifest schemas.
+- `src/shared/` — types, schemas, state machine, policy, target helpers, UI graph, frame diff, control-loop policy, target-state verification, scripted provider, planner prompts (including replan), Gemini/OpenCode/custom adapters, update helpers, AT-SPI role mapping.
 - `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
 - `scripts/next-release-version.mjs` — automatic minor-version bump for per-commit releases.
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI, icons, and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
-- `tests/unit/` — Vitest unit tests (desktop session, update manager, release signing scripts, policy, state machine, providers, helpers).
+- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, update manager, release signing scripts, policy, state machine, providers, helpers).
 - `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, missing-key voice steering, signed update install/rollback flow).
-- `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real capture, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing).
+- `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real live capture metrics, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing, automatic replan).
+- `tests/e2e-wayland/` / `scripts/run-wayland-e2e.sh` — Playwright Electron native Wayland test under headless sway + xdg-desktop-portal-wlr + PipeWire + ydotool.
+- `src/shared/updates.ts` / `updateSchemas.ts` — update version/rollout logic and manifest schemas.
 - `docs/PROTOTYPE.md` — prototype acceptance and handoff notes.
 - `docs/RELEASE_PIPELINE.md` — signed release workflows, update channels, staged rollout, rollback, and recovery plan.
 - `docs/PLAN2.md` — full polished rewrite plan (Plan 2 of 2).
