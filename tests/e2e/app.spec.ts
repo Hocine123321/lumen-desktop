@@ -275,8 +275,9 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
         messages: Array<{ role: string; content: string }>;
       };
       expect(planBody.model).toBe('local-model');
-      expect(planBody.messages[0].content).toContain('User request: Click OK.');
-      expect(planBody.messages[0].content).toContain('Fixture observation for tests');
+      expect(planBody.messages[0].content).toContain('User request: Click OK');
+      expect(planBody.messages[0].content).toContain('Fixture desktop');
+      expect(planBody.messages[0].content).toContain('"label":"Scratch field"');
 
       const row = page
         .getByTestId('custom-provider-row')
