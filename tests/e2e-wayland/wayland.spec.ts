@@ -375,6 +375,101 @@ async function uiDiagnostics(label: string): Promise<string> {
     const message = error instanceof Error ? error.message : String(error);
     lines.push(`preview OCR: unavailable (${message})`);
   }
+  try {
+    const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_inputs'], {
+      timeout: 3000
+    });
+    const inputs = JSON.parse(stdout) as Array<{
+      identifier?: string;
+      name?: string;
+      type?: string;
+      libinput?: { accel_speed?: number; accel_profile?: string };
+    }>;
+    lines.push(
+      `sway inputs: ${
+        inputs
+          .map(
+            (input) =>
+              `${input.type ?? '?'}:${input.name ?? input.identifier ?? '?'}${
+                input.libinput
+                  ? `(accel=${input.libinput.accel_profile ?? '?'},speed=${input.libinput.accel_speed ?? '?'})`
+                  : ''
+              }`
+          )
+          .join(' | ') || '(none)'
+      }`
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`sway inputs: unavailable (${message})`);
+  }
+  let seatName = 'seat0';
+  try {
+    const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_seats'], {
+      timeout: 3000
+    });
+    const seats = JSON.parse(stdout) as Array<{
+      name?: string;
+      capabilities?: number;
+      devices?: Array<{ name?: string; type?: string }>;
+    }>;
+    if (seats[0]?.name) seatName = seats[0].name;
+    lines.push(
+      `sway seats: ${
+        seats
+          .map(
+            (seat) =>
+              `${seat.name ?? '?'}(caps=${seat.capabilities ?? 0},${
+                (seat.devices ?? [])
+                  .map((device) => `${device.type ?? '?'}:${device.name ?? '?'}`)
+                  .join('+') || 'no-devices'
+              })`
+          )
+          .join(' | ') || '(none)'
+      }`
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`sway seats: unavailable (${message})`);
+  }
+  if (targetChild && targetChild.exitCode === null) {
+    try {
+      await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', '640', '-y', '71'], {
+        timeout: 3000
+      });
+      await wait(300);
+      await execFileAsync('swaymsg', [`seat ${seatName} cursor press button1`], {
+        timeout: 3000
+      });
+      await execFileAsync('swaymsg', [`seat ${seatName} cursor release button1`], {
+        timeout: 3000
+      });
+      await wait(500);
+      if (targetChild.exitCode === null) {
+        lines.push('ydotool move + sway click at 640,71: target still running');
+        await execFileAsync('swaymsg', [`seat ${seatName} cursor set 640 71`], {
+          timeout: 3000
+        });
+        await execFileAsync('swaymsg', [`seat ${seatName} cursor press button1`], {
+          timeout: 3000
+        });
+        await execFileAsync('swaymsg', [`seat ${seatName} cursor release button1`], {
+          timeout: 3000
+        });
+        await wait(500);
+        lines.push(
+          `sway cursor set + click at 640,71: target ${
+            targetChild.exitCode === null ? 'still running' : `exit=${targetChild.exitCode}`
+          }`
+        );
+      } else {
+        lines.push(`ydotool move + sway click at 640,71: target exit=${targetChild.exitCode}`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      lines.push(`sway/ydotool click probe failed: ${message}`);
+    }
+  }
   if (targetChild) {
     const exit = targetChild.exitCode ?? targetChild.signalCode ?? 'running';
     lines.push(`target state: ${String(exit)}`);
