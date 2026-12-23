@@ -267,9 +267,17 @@ async function readRoleName(bus: MessageBus, destination: string, path: string):
 async function readStates(bus: MessageBus, destination: string, path: string): Promise<number[]> {
   try {
     const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetState', '', [], 700);
-    return Array.isArray(body[0])
-      ? body[0].filter((state): state is number => typeof state === 'number')
+    // AT-SPI2 returns the state set as a 64-bit bitfield: an array of uint32 words
+    // where bit N (word N / 32, bit N % 32) means state N is set.
+    const words = Array.isArray(body[0])
+      ? body[0].filter((word): word is number => typeof word === 'number')
       : [];
+    const states: number[] = [];
+    for (let index = 0; index < words.length * 32; index += 1) {
+      const word = words[Math.floor(index / 32)];
+      if (((word >>> (index % 32)) & 1) === 1) states.push(index);
+    }
+    return states;
   } catch {
     return [];
   }
@@ -277,7 +285,7 @@ async function readStates(bus: MessageBus, destination: string, path: string): P
 
 async function readExtents(bus: MessageBus, destination: string, path: string): Promise<Rect | null> {
   try {
-    const body = await dbusCall(bus, destination, path, COMPONENT, 'GetExtents', 'i', [0], 700);
+    const body = await dbusCall(bus, destination, path, COMPONENT, 'GetExtents', 'u', [0], 700);
     return parseExtents(body);
   } catch {
     return null;

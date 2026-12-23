@@ -34,6 +34,8 @@ interface SwayNode {
   type?: string;
   name?: string | null;
   app_id?: string | null;
+  shell?: string;
+  pid?: number;
   visible?: boolean;
   focused?: boolean;
   rect?: { x: number; y: number; width: number; height: number };
@@ -60,6 +62,7 @@ async function swayWindowNodes(): Promise<SwayNode[]> {
       node.type === 'con' &&
       (node.app_id !== undefined ||
         node.window_properties !== undefined ||
+        node.shell !== undefined ||
         Boolean(node.name))
   );
 }
@@ -68,7 +71,9 @@ function describeSwayNode(node: SwayNode): string {
   const rect = node.rect
     ? `${node.rect.x},${node.rect.y} ${node.rect.width}x${node.rect.height}`
     : 'no-rect';
-  return `${node.name ?? '(unnamed)'} [${node.app_id ?? 'no-app-id'}] ${rect} ${
+  const shell = node.shell ? `/${node.shell}` : '';
+  const pid = typeof node.pid === 'number' ? ` pid=${node.pid}` : '';
+  return `${node.name ?? '(unnamed)'} [${node.app_id ?? 'no-app-id'}${shell}${pid}] ${rect} ${
     node.visible === false ? 'hidden' : 'visible'
   }${node.focused ? ' focused' : ''}`;
 }
@@ -179,7 +184,42 @@ async function atspiSummary(): Promise<string> {
           } catch {
             // Keep placeholder values for unreadable children.
           }
-          summaries.push(`${kname || '(unnamed)'}:${role}`);
+          let states = '?';
+          let extents = '?';
+          try {
+            const stateBody = await withTimeout(
+              dbusCall(a11yBus, kdest, kpath, 'org.a11y.atspi.Accessible', 'GetState'),
+              800,
+              'state'
+            );
+            const words = Array.isArray(stateBody[0])
+              ? (stateBody[0] as unknown[]).filter(
+                  (word): word is number => typeof word === 'number'
+                )
+              : [];
+            const decoded: number[] = [];
+            for (let index = 0; index < words.length * 32; index += 1) {
+              if (((words[Math.floor(index / 32)] >>> (index % 32)) & 1) === 1) {
+                decoded.push(index);
+              }
+            }
+            states = decoded.join(',');
+          } catch {
+            // Leave states unknown.
+          }
+          try {
+            const extentsBody = await withTimeout(
+              dbusCall(a11yBus, kdest, kpath, 'org.a11y.atspi.Component', 'GetExtents', 'u', [0]),
+              800,
+              'extents'
+            );
+            extents = JSON.stringify(extentsBody);
+          } catch {
+            // Leave extents unknown.
+          }
+          summaries.push(
+            `${kname || '(unnamed)'}:${role} states=${states} extents=${extents}`
+          );
         }
         parts.push(`${name} [${kids.length} kids: ${summaries.join(', ')}]`);
       } catch (error) {
@@ -298,9 +338,42 @@ async function uiDiagnostics(label: string): Promise<string> {
       timeout: 10_000
     });
     lines.push(`grim OCR: ${stdout.replace(/\s+/g, ' ').trim().slice(0, 600) || '(none)'}`);
+    const psm11 = await execFileAsync('tesseract', [shotPath, 'stdout', '--psm', '11'], {
+      timeout: 10_000
+    }).catch(() => ({ stdout: '' }));
+    lines.push(
+      `grim psm11 OCR: ${psm11.stdout.replace(/\s+/g, ' ').trim().slice(0, 400) || '(none)'}`
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     lines.push(`grim OCR: unavailable (${message})`);
+  }
+  try {
+    const preview = await page.evaluate(() => {
+      const img = document.querySelector(
+        'img[data-testid="capture-preview"]'
+      ) as HTMLImageElement | null;
+      return img ? { src: img.src, width: img.naturalWidth, height: img.naturalHeight } : null;
+    });
+    if (preview && preview.src.startsWith('data:image/')) {
+      mkdirSync('test-results-wayland', { recursive: true });
+      const previewPath = 'test-results-wayland/preview.jpg';
+      writeFileSync(
+        previewPath,
+        Buffer.from(preview.src.slice(preview.src.indexOf(',') + 1), 'base64')
+      );
+      const { stdout } = await execFileAsync('tesseract', [previewPath, 'stdout'], {
+        timeout: 10_000
+      });
+      lines.push(
+        `preview ${preview.width}x${preview.height} OCR: ${stdout.replace(/\s+/g, ' ').trim().slice(0, 600) || '(none)'}`
+      );
+    } else {
+      lines.push('preview: none');
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`preview OCR: unavailable (${message})`);
   }
   if (targetChild) {
     const exit = targetChild.exitCode ?? targetChild.signalCode ?? 'running';
