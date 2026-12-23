@@ -167,8 +167,10 @@ function parseChildren(value: unknown): Array<[string, string]> {
   return children;
 }
 
-function parseExtents(body: unknown[]): Rect | null {
-  const [x, y, width, height] = body;
+function parseExtents(body: unknown): Rect | null {
+  const candidate = Array.isArray(body) && Array.isArray(body[0]) ? body[0] : body;
+  if (!Array.isArray(candidate)) return null;
+  const [x, y, width, height] = candidate;
   if (
     typeof x !== 'number' ||
     typeof y !== 'number' ||
