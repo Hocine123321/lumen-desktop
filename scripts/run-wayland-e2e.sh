@@ -113,6 +113,10 @@ dbus-update-activation-environment \
   XDG_RUNTIME_DIR XDG_CONFIG_HOME WAYLAND_DISPLAY SWAYSOCK \
   >/dev/null 2>&1 || true
 
+# GTK3 only exposes its AT-SPI tree when toolkit accessibility is enabled.
+timeout 5s gsettings set org.gnome.desktop.interface toolkit-accessibility true \
+  >/dev/null 2>&1 || true
+
 pipewire >"$work/pipewire.log" 2>&1 &
 pids+=("$!")
 for _ in $(seq 1 100); do
