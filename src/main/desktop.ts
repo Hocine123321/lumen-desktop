@@ -8,6 +8,21 @@ export interface Screenshot {
   height: number;
 }
 
+const CAPTURE_TIMEOUT_MS = 6000;
+
+function withCaptureTimeout<T>(promise: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('The screen capture request timed out.')),
+      CAPTURE_TIMEOUT_MS
+    );
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export async function captureScreenshot(): Promise<Screenshot> {
   const display = screen.getPrimaryDisplay();
   const bounds = display.bounds;
@@ -19,10 +34,12 @@ export async function captureScreenshot(): Promise<Screenshot> {
     { width: Math.min(width, 960), height: Math.min(height, 540) }
   ];
   for (const size of attempts) {
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: size
-    });
+    const sources = await withCaptureTimeout(
+      desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: size
+      })
+    );
     const source =
       sources.find((entry) => entry.display_id === String(display.id)) ?? sources[0];
     if (source && !source.thumbnail.isEmpty()) {

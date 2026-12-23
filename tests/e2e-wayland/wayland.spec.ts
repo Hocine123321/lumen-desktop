@@ -17,6 +17,41 @@ let app: ElectronApplication;
 let page: Page;
 let atspiScript = '';
 const children: ChildProcess[] = [];
+let electronOutput = '';
+
+function appendOutput(chunk: unknown): void {
+  electronOutput = `${electronOutput}${String(chunk)}`.slice(-6000);
+}
+
+async function captureDiagnostics(): Promise<string> {
+  const ids = [
+    'capture-mode',
+    'capture-status',
+    'perception-status',
+    'perception-notice',
+    'action-log',
+    'observation',
+    'error'
+  ];
+  const lines: string[] = [];
+  for (const id of ids) {
+    const text = await page
+      .getByTestId(id)
+      .first()
+      .textContent({ timeout: 500 })
+      .catch(() => null);
+    lines.push(`${id}: ${text?.trim() ?? '(not present)'}`);
+  }
+  const startDisabled = await page
+    .getByTestId('start-capture')
+    .isDisabled()
+    .catch(() => null);
+  lines.push(`start-capture disabled: ${String(startDisabled)}`);
+  if (electronOutput.trim()) {
+    lines.push('Electron output:', electronOutput.trim());
+  }
+  return lines.join('\n');
+}
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -137,6 +172,8 @@ test.describe.serial('Lumen native Wayland session', () => {
         GEMINI_API_KEY: ''
       }
     });
+    app.process().stdout?.on('data', appendOutput);
+    app.process().stderr?.on('data', appendOutput);
     page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByTestId('status')).toHaveText(/idle/i);
@@ -156,8 +193,17 @@ test.describe.serial('Lumen native Wayland session', () => {
   });
 
   test('captures the Wayland desktop through the PipeWire portal', async () => {
-    await page.getByTestId('start-capture').evaluate((element) => (element as HTMLButtonElement).click());
-    await expect(page.getByTestId('capture-mode')).toHaveText('screen', { timeout: 25_000 });
+    await page
+      .getByTestId('start-capture')
+      .evaluate((element) => (element as HTMLButtonElement).click());
+    try {
+      await expect(page.getByTestId('capture-mode')).toHaveText('screen', { timeout: 25_000 });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `${message}\n--- Live capture diagnostics ---\n${await captureDiagnostics()}`
+      );
+    }
     await expect(page.getByTestId('capture-preview')).toBeVisible();
     await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
     await expect(page.getByTestId('perception-status')).toContainText('wayland');

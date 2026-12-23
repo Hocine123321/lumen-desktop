@@ -27,6 +27,18 @@ max_fps=30
 EOF
 
 pids=()
+logs="sway pipewire wireplumber portal portal-wlr ydotoold"
+
+dump_logs() {
+  for name in $logs; do
+    if [ -s "$work/$name.log" ]; then
+      echo "::group::$name.log"
+      tail -n 120 "$work/$name.log"
+      echo "::endgroup::"
+    fi
+  done
+}
+
 cleanup() {
   for pid in "${pids[@]:-}"; do
     kill "$pid" 2>/dev/null || true
@@ -34,6 +46,33 @@ cleanup() {
   wait 2>/dev/null || true
 }
 trap cleanup EXIT
+
+wait_for_name() {
+  local name="$1"
+  local label="$2"
+  for _ in $(seq 1 100); do
+    local reply
+    reply="$(dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner "string:$name" 2>/dev/null || true)"
+    case "$reply" in
+      *"boolean true"*) return 0 ;;
+    esac
+    sleep 0.2
+  done
+  echo "Timed out waiting for $label ($name) on the session bus." >&2
+  return 1
+}
+
+ensure_alive() {
+  sleep 1
+  for pid in "${pids[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "A Wayland test service exited during startup (pid $pid)." >&2
+      dump_logs
+      exit 1
+    fi
+  done
+}
 
 sway -c "$work/sway.conf" -d >"$work/sway.log" 2>&1 &
 pids+=("$!")
@@ -69,14 +108,80 @@ dbus-update-activation-environment \
 
 pipewire >"$work/pipewire.log" 2>&1 &
 pids+=("$!")
+for _ in $(seq 1 100); do
+  if [ -S "$XDG_RUNTIME_DIR/pipewire-0" ]; then
+    break
+  fi
+  sleep 0.1
+done
+if [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ]; then
+  echo "PipeWire did not create its socket." >&2
+  dump_logs
+  exit 1
+fi
+
 wireplumber >"$work/wireplumber.log" 2>&1 &
 pids+=("$!")
+if command -v wpctl >/dev/null 2>&1; then
+  for _ in $(seq 1 100); do
+    if wpctl status >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
+  if ! wpctl status >/dev/null 2>&1; then
+    echo "WirePlumber did not become ready." >&2
+    dump_logs
+    exit 1
+  fi
+else
+  sleep 1
+fi
+
+portal_wlr="$(command -v xdg-desktop-portal-wlr || true)"
+for candidate in /usr/libexec/xdg-desktop-portal-wlr /usr/lib/xdg-desktop-portal-wlr; do
+  if [ -z "$portal_wlr" ] && [ -x "$candidate" ]; then
+    portal_wlr="$candidate"
+  fi
+done
+if [ -z "$portal_wlr" ]; then
+  echo "xdg-desktop-portal-wlr is not installed." >&2
+  exit 1
+fi
+"$portal_wlr" >"$work/portal-wlr.log" 2>&1 &
+pids+=("$!")
+if ! wait_for_name org.freedesktop.impl.portal.desktop.wlr "xdg-desktop-portal-wlr"; then
+  dump_logs
+  exit 1
+fi
+
 /usr/libexec/xdg-desktop-portal >"$work/portal.log" 2>&1 &
 pids+=("$!")
+if ! wait_for_name org.freedesktop.portal.Desktop "xdg-desktop-portal"; then
+  dump_logs
+  exit 1
+fi
 
 export YDOTOOL_SOCKET="$work/ydotool.sock"
 ydotoold --socket-path "$YDOTOOL_SOCKET" --socket-perm 0666 >"$work/ydotoold.log" 2>&1 &
 pids+=("$!")
+for _ in $(seq 1 50); do
+  if [ -S "$YDOTOOL_SOCKET" ]; then
+    break
+  fi
+  sleep 0.1
+done
+if [ ! -S "$YDOTOOL_SOCKET" ]; then
+  echo "ydotoold did not create its socket." >&2
+  dump_logs
+  exit 1
+fi
 
-sleep 2
-pnpm test:e2e:wayland
+ensure_alive
+
+status=0
+pnpm test:e2e:wayland || status=$?
+if [ "$status" -ne 0 ]; then
+  dump_logs
+fi
+exit "$status"
