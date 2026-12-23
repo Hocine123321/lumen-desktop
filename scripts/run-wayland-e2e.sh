@@ -84,6 +84,42 @@ ensure_alive() {
   done
 }
 
+export YDOTOOL_SOCKET="$work/ydotool.sock"
+ydotoold --socket-path "$YDOTOOL_SOCKET" --socket-perm 0666 >"$work/ydotoold.log" 2>&1 &
+pids+=("$!")
+for _ in $(seq 1 50); do
+  if [ -S "$YDOTOOL_SOCKET" ]; then
+    break
+  fi
+  sleep 0.1
+done
+if [ ! -S "$YDOTOOL_SOCKET" ]; then
+  echo "ydotoold did not create its socket." >&2
+  dump_logs
+  exit 1
+fi
+
+# Start ydotoold before sway and make its uinput event node readable so the
+# compositor's libinput backend discovers the virtual pointer at startup.
+ydotool_event=""
+for _ in $(seq 1 100); do
+  ydotool_event="$(awk -v RS='' '/ydotoold virtual device/ { for (i=1;i<=NF;i++) if ($i ~ /^event[0-9]+$/) { print $i; exit } }' /proc/bus/input/devices 2>/dev/null || true)"
+  if [ -n "$ydotool_event" ] && [ -e "/dev/input/$ydotool_event" ]; then
+    break
+  fi
+  sleep 0.1
+done
+if [ -z "$ydotool_event" ] || [ ! -e "/dev/input/$ydotool_event" ]; then
+  echo "The ydotoold virtual input device did not appear in /dev/input." >&2
+  cat /proc/bus/input/devices >&2 || true
+  ls -l /dev/input >&2 || true
+  dump_logs
+  exit 1
+fi
+if ! sudo -n chmod 666 "/dev/input/$ydotool_event" 2>/dev/null; then
+  chmod 666 "/dev/input/$ydotool_event" 2>/dev/null || true
+fi
+
 sway -c "$work/sway.conf" -d >"$work/sway.log" 2>&1 &
 pids+=("$!")
 
@@ -172,21 +208,6 @@ fi
 /usr/libexec/xdg-desktop-portal >"$work/portal.log" 2>&1 &
 pids+=("$!")
 if ! wait_for_name org.freedesktop.portal.Desktop "xdg-desktop-portal"; then
-  dump_logs
-  exit 1
-fi
-
-export YDOTOOL_SOCKET="$work/ydotool.sock"
-ydotoold --socket-path "$YDOTOOL_SOCKET" --socket-perm 0666 >"$work/ydotoold.log" 2>&1 &
-pids+=("$!")
-for _ in $(seq 1 50); do
-  if [ -S "$YDOTOOL_SOCKET" ]; then
-    break
-  fi
-  sleep 0.1
-done
-if [ ! -S "$YDOTOOL_SOCKET" ]; then
-  echo "ydotoold did not create its socket." >&2
   dump_logs
   exit 1
 fi

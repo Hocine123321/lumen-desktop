@@ -6,7 +6,8 @@ import {
   type Page
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -431,6 +432,35 @@ async function uiDiagnostics(label: string): Promise<string> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     lines.push(`sway seats: unavailable (${message})`);
+  }
+  try {
+    const raw = await readFile('/proc/bus/input/devices', 'utf8');
+    const devices = raw
+      .split(/\n\n+/)
+      .map((block) => {
+        const name = /N: Name="([^"]*)"/.exec(block)?.[1] ?? '';
+        const handlers = /H: Handlers=(.*)/.exec(block)?.[1] ?? '';
+        return name ? `${name} [${handlers.trim()}]` : '';
+      })
+      .filter(Boolean);
+    lines.push(`input devices: ${devices.join(' | ') || '(none)'}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`input devices: unavailable (${message})`);
+  }
+  try {
+    const entries = readdirSync('/dev/input').map((entry) => {
+      try {
+        const info = statSync(path.join('/dev/input', entry));
+        return `${entry}:${(info.mode & 0o777).toString(8)}`;
+      } catch {
+        return entry;
+      }
+    });
+    lines.push(`/dev/input: ${entries.join(' ') || '(none)'}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`/dev/input: unavailable (${message})`);
   }
   if (targetChild && targetChild.exitCode === null) {
     try {
