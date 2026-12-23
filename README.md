@@ -169,7 +169,7 @@ pnpm dist:linux
 
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers real screen capture, OCR targeting of a Tk target dialog's buttons, read-only and dry-run safety checks, approval approve and deny paths, real GTK accessibility targeting through AT-SPI, `xdotool` clicks and typing, and DOM verification of the scratch field.
+- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers real screen capture, OCR targeting of a Tk target dialog, read-only and dry-run safety checks, approval approve and deny paths, a real GTK dialog click with OCR/accessibility fallback, `xdotool` clicks and typing, and DOM verification of the scratch field.
 - `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes, signs them with checksums and provenance, attests build provenance, and uploads them as workflow artifacts.
 - `.github/workflows/release.yml` runs on every push to `main` and on `v*` tags. For each new main commit it bumps the minor version with `scripts/next-release-version.mjs`, commits the package version, verifies the tag/version, builds, signs, attests, publishes a GitHub Release (pre-releases for beta tags), and publishes the channel feed. `v0.1.0` is live.
 - `.github/workflows/channel.yml` manually publishes or rolls back a stable/beta channel at a chosen rollout percentage.

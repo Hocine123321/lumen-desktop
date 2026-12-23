@@ -27,7 +27,7 @@ Only `Hocine123321/lumen-desktop` runs the jobs. The former `lumen-desktop-ci` m
 
 It runs typecheck, unit tests, build, fixture Electron e2e, and real X11 e2e under Xvfb + openbox + `dbus-run-session`.
 
-The real X11 suite covers continuous screen capture; OCR targeting of a Tk target dialog; read-only and dry-run modes leaving the real target untouched; approval approve and deny paths; real GTK accessibility targeting through AT-SPI with a GTK3 window; real `xdotool` clicks and typing; and DOM verification of the scratch field.
+The real X11 suite covers continuous screen capture; OCR targeting of a Tk target dialog; read-only and dry-run modes leaving the real target untouched; approval approve and deny paths; a real GTK dialog click with OCR/accessibility fallback; real `xdotool` clicks and typing; and DOM verification of the scratch field.
 
 Unit tests include the release signing script, the automatic version bump script, update manifest/rollout logic, and the update manager (signed manifest checks, checksum/signature failure, install/backup, rollback, session pause, auto-update waiting, and post-update health-check rollback). Fixture e2e includes a local signed update feed that verifies a manifest, pauses during an active session, installs a signed AppImage into a temporary target, and rolls back.
 

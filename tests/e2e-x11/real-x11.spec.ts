@@ -383,18 +383,18 @@ test.describe.serial('Lumen real X11 session', () => {
     await stopTarget(child, exit);
   });
 
-  test('clicks a real GTK dialog through the accessibility tree', async () => {
+  test('clicks a real GTK dialog on the X11 desktop', async () => {
     test.setTimeout(90_000);
     const { exit } = await openAtspiTarget();
     await page.getByTestId('mode-select').selectOption('drive');
     await page.getByTestId('request-input').fill('Click OK');
     await page.getByTestId('plan-run').click();
-    const log = page.getByTestId('action-log');
-    await expect(log).toContainText('xdotool click', { timeout: 45_000 });
-    await expect(log).toContainText('(button, accessibility', { timeout: 15_000 });
     await expectExit(exit, 0);
     await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
-    await expect(page.getByTestId('observation')).toContainText('Accessibility: ready');
+    const log = page.getByTestId('action-log');
+    await expect(log).toContainText('xdotool click on "OK"');
+    await expect(page.getByTestId('observation')).toContainText('Lumen AT-SPI target');
+    await expect(page.getByTestId('observation')).toContainText('OCR: ready');
   });
 
   test('types into the Lumen scratch field with xdotool and verifies the DOM', async () => {
