@@ -18,6 +18,8 @@ export LIBGL_ALWAYS_SOFTWARE=1
 cat > "$work/sway.conf" <<'EOF'
 output HEADLESS-1 resolution 1280x720 position 0 0
 default_border none
+input "type:pointer" accel_profile flat
+input "type:pointer" pointer_accel 0
 EOF
 
 cat > "$work/config/xdg-desktop-portal-wlr/config" <<'EOF'
