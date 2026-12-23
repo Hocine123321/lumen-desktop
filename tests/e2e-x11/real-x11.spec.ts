@@ -68,6 +68,7 @@ function spawnTarget(): { child: ChildProcess; exit: Promise<number | null> } {
 function spawnAtspiTarget(): { child: ChildProcess; exit: Promise<number | null> } {
   const env = { ...process.env };
   delete env.NO_AT_BRIDGE;
+  env.GTK_MODULES = env.GTK_MODULES ? `${env.GTK_MODULES}:atk-bridge` : 'atk-bridge';
   const child = spawn('python3', [atspiScript], { stdio: 'ignore', env });
   children.push(child);
   return { child, exit: childExit(child) };
