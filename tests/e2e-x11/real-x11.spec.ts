@@ -280,7 +280,7 @@ test.describe.serial('Lumen real X11 session', () => {
     await page.getByTestId('mode-select').selectOption('dry-run');
     await page.getByTestId('plan-run').click();
     await expect(log).toContainText(
-      'Dry run: would click button "OK" — resolves to "OK" (button, OCR',
+      'Dry run: would click button "OK" — resolves to "OK" (text, OCR',
       { timeout: 35_000 }
     );
     await expect(log).toContainText('Dry run complete — no actions were executed.', {
