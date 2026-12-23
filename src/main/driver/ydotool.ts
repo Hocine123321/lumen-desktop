@@ -75,10 +75,10 @@ function round(value: number): string {
   return String(Math.round(value));
 }
 
-function keyTokens(key: string): string[] | null {
+function keyTokens(key: string): number[] | null {
   const parts = key.split('+').map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return null;
-  const tokens: string[] = [];
+  const tokens: number[] = [];
   const modifierCodes: Record<string, number> = {
     ctrl: 29,
     control: 29,

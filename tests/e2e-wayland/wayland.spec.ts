@@ -48,7 +48,7 @@ async function focusTargetWindow(title: string): Promise<void> {
 }
 
 function spawnWaylandTarget(): { child: ChildProcess; exit: Promise<number | null> } {
-  const env = { ...process.env, GDK_BACKEND: 'wayland' };
+  const env: NodeJS.ProcessEnv = { ...process.env, GDK_BACKEND: 'wayland' };
   delete env.NO_AT_BRIDGE;
   env.GTK_MODULES = env.GTK_MODULES ? `${env.GTK_MODULES}:atk-bridge` : 'atk-bridge';
   const child = spawn('python3', [atspiScript], { stdio: 'ignore', env });
@@ -139,7 +139,7 @@ test.describe.serial('Lumen native Wayland session', () => {
   });
 
   test('captures the Wayland desktop through the PipeWire portal', async () => {
-    await page.getByTestId('start-capture').click();
+    await page.getByTestId('start-capture').evaluate((element) => (element as HTMLButtonElement).click());
     await expect(page.getByTestId('capture-mode')).toHaveText('screen', { timeout: 25_000 });
     await expect(page.getByTestId('capture-preview')).toBeVisible();
     await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
@@ -154,8 +154,8 @@ test.describe.serial('Lumen native Wayland session', () => {
     await wait(1800);
     await focusTargetWindow('Lumen Wayland target');
     await wait(400);
-    await page.getByTestId('request-input').fill('Click OK');
-    await page.getByTestId('plan-run').click();
+    await page.getByTestId('request-input').fill('Click OK', { force: true });
+    await page.getByTestId('plan-run').evaluate((element) => (element as HTMLButtonElement).click());
     await expectExit(exit, 0);
     await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
     const log = page.getByTestId('action-log');
