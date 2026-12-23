@@ -101,6 +101,10 @@ const captureAccess: CaptureAccess = {
     if (!capture) throw new Error('Capture service is not ready.');
     return capture.snapshot();
   },
+  snapshotAfter: async (since: number, timeoutMs?: number) => {
+    if (!capture) throw new Error('Capture service is not ready.');
+    return capture.snapshotAfter(since, timeoutMs);
+  },
   state: () => capture?.state() ?? idlePerceptionState
 };
 
@@ -115,6 +119,16 @@ function preloadPath(): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function isFixtureCapture(): boolean {
@@ -154,7 +168,9 @@ async function observeForApp(options: {
 } = {}): Promise<DesktopObservation> {
   const fixture = isFixtureCapture();
   const excludeRect =
-    !fixture && mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+    !fixture && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+      ? mainWindow.getBounds()
+      : null;
   const excludePids = new Set<number>([process.pid]);
   try {
     for (const metric of app.getAppMetrics()) excludePids.add(metric.pid);
@@ -502,10 +518,14 @@ void app.whenReady().then(async () => {
     async (_request, callback) => {
       try {
         const display = screen.getPrimaryDisplay();
-        const sources = await desktopCapturer.getSources({
-          types: ['screen'],
-          thumbnailSize: { width: 0, height: 0 }
-        });
+        const sources = await withTimeout(
+          desktopCapturer.getSources({
+            types: ['screen'],
+            thumbnailSize: { width: 0, height: 0 }
+          }),
+          6000,
+          []
+        );
         const source =
           sources.find((entry) => entry.display_id === String(display.id)) ?? sources[0];
         if (source) {
@@ -556,7 +576,7 @@ void app.whenReady().then(async () => {
       }
     },
     getExcludeRects: () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return [];
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return [];
       try {
         return [mainWindow.getBounds()];
       } catch {

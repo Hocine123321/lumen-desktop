@@ -15,9 +15,12 @@ import {
   type ScenarioId
 } from '../../shared/scriptedProvider';
 import {
+  MAX_TOTAL_STEPS,
+  boundReplanPlan,
   canReplan,
   decideAfterFailure,
   replanContextFor,
+  replanStepLimit,
   scriptedReplanSteps,
   unexpectedScreenChange,
   type FailureKind
@@ -575,6 +578,12 @@ export default function App() {
         }
       }
       if (stoppedRef.current) return;
+      if (totalStepsRef.current >= MAX_TOTAL_STEPS) {
+        const message = `Step budget exhausted after ${totalStepsRef.current} steps.`;
+        addLog('error', message);
+        dispatch({ type: 'ERROR', message });
+        return;
+      }
       totalStepsRef.current += 1;
       const step = plan.steps[index];
       addLog('info', `Step ${index + 1}/${plan.steps.length}: ${step.label}`);
@@ -682,23 +691,38 @@ export default function App() {
       });
       const revised = await planWithSelectedProvider(requestText, observed, context);
       if (stoppedRef.current) return false;
+      const bounded = boundReplanPlan(revised, totalStepsRef.current);
+      if (bounded.steps.length === 0) {
+        const message = `Replan budget exhausted after ${totalStepsRef.current} steps.`;
+        addLog('error', message);
+        dispatch({ type: 'ERROR', message });
+        return false;
+      }
       replanCountRef.current += 1;
-      planRef.current = revised;
-      dispatch({ type: 'REPLAN_RECEIVED', plan: revised });
+      planRef.current = bounded;
+      dispatch({ type: 'REPLAN_RECEIVED', plan: bounded });
       setStepResults({});
-      addLog('info', `Replan: ${revised.title}`);
-      revised.warnings.forEach((warning) => addLog('warn', warning));
+      addLog('info', `Replan: ${bounded.title}`);
+      bounded.warnings.forEach((warning) => addLog('warn', warning));
+      if (bounded.steps.length < revised.steps.length) {
+        addLog(
+          'warn',
+          `Replan limited to ${bounded.steps.length} step(s) (at most ${replanStepLimit(
+            totalStepsRef.current
+          )} within the step budget).`
+        );
+      }
       const perception = await window.lumen.perceptionState().catch(() => null);
       perceptionBaselineRef.current = perception?.changeSequence ?? null;
-      if (planNeedsApproval(revised) && effectiveMode === 'drive') {
-        const gate = revised.steps.find((step) => requiresApproval(step));
+      if (planNeedsApproval(bounded) && effectiveMode === 'drive') {
+        const gate = bounded.steps.find((step) => requiresApproval(step));
         addLog(
           'warn',
           `Approval required before executing: ${gate?.label ?? 'approval step'}.`
         );
         return true;
       }
-      await executeSteps(revised, 0, effectiveMode);
+      await executeSteps(bounded, 0, effectiveMode);
       return true;
     } catch (error) {
       const message = errorMessage(error);

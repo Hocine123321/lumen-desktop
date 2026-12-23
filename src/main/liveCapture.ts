@@ -30,6 +30,7 @@ export interface SnapshotFrame {
 
 export interface CaptureAccess {
   snapshot(): Promise<SnapshotFrame>;
+  snapshotAfter(since: number, timeoutMs?: number): Promise<SnapshotFrame>;
   state(): LivePerceptionState;
 }
 
@@ -271,6 +272,33 @@ export class LiveCaptureService implements CaptureAccess {
     return snapshot;
   }
 
+  async snapshotAfter(since: number, timeoutMs = 1200): Promise<SnapshotFrame> {
+    if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
+      return this.latestSnapshot;
+    }
+    if (this.running && this.mode === 'screen') {
+      const deadline = Date.now() + Math.max(0, timeoutMs);
+      while (Date.now() < deadline) {
+        if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
+          return this.latestSnapshot;
+        }
+        await delay(30);
+      }
+      if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
+        return this.latestSnapshot;
+      }
+    }
+    const shot = await desktopCapturerScreenshot();
+    const snapshot: SnapshotFrame = {
+      image: shot.image,
+      width: shot.width,
+      height: shot.height,
+      timestamp: Date.now()
+    };
+    if (snapshot.timestamp > since) this.latestSnapshot = snapshot;
+    return snapshot;
+  }
+
   private isWorkerSender(sender: Electron.WebContents): boolean {
     return (
       this.worker !== null &&
@@ -379,6 +407,9 @@ export class LiveCaptureService implements CaptureAccess {
       ) {
         if (this.workerAttempts < MAX_WORKER_ATTEMPTS) {
           this.stopWorker();
+          this.extraNotice = 'Restarting the live capture worker…';
+          this.refreshNotice();
+          this.emitState(true);
           this.workerRestartTimer = setTimeout(() => {
             this.workerRestartTimer = null;
             if (

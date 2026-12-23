@@ -150,7 +150,9 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       : { timeBudgetMs: 1800, maxNodes: 220, maxTargets: 30 };
   const accessibilityPromise = observeAccessibility({
     excludePids: options.excludePids,
-    excludeApps: ['lumen', 'electron'],
+    // Lumen's own processes are excluded by PID; name-based exclusion would
+    // also hide unrelated Electron apps whose AT-SPI application name is "electron".
+    excludeApps: [],
     activePid: activeWindowFromX11?.pid ?? null,
     timeBudgetMs: budgets.timeBudgetMs,
     maxNodes: budgets.maxNodes,

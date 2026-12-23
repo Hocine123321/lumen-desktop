@@ -105,6 +105,42 @@ describe('ui graph builder', () => {
     expect(first.map((entry) => entry.id)).toEqual(second.map((entry) => entry.id));
   });
 
+  it('filters accessibility targets hidden behind the Lumen window but keeps the scratch field', () => {
+    const hiddenAx = target({
+      label: 'Behind App',
+      bounds: { x: 650, y: 430, width: 90, height: 20 }
+    });
+    const visibleAx = target({
+      label: 'Visible App',
+      bounds: { x: 40, y: 60, width: 90, height: 20 }
+    });
+    const graph = buildUiGraph({
+      accessibility: [hiddenAx, visibleAx],
+      ocr: [],
+      activeWindow,
+      scratch,
+      excludeRect: { x: 600, y: 400, width: 280, height: 100 }
+    });
+    expect(graph.some((entry) => entry.label === 'Behind App')).toBe(false);
+    expect(graph.some((entry) => entry.label === 'Visible App')).toBe(true);
+    expect(graph.some((entry) => entry.label === 'Scratch field')).toBe(true);
+  });
+
+  it('drops targets outside the primary display', () => {
+    const offscreen = target({
+      label: 'Offscreen',
+      bounds: { x: 2200, y: 20, width: 80, height: 30 }
+    });
+    const graph = buildUiGraph({
+      accessibility: [offscreen],
+      ocr: [],
+      activeWindow: null,
+      scratch,
+      display: { x: 0, y: 0, width: 1920, height: 1080 }
+    });
+    expect(graph.some((entry) => entry.label === 'Offscreen')).toBe(false);
+  });
+
   it('produces different ids for different targets and identical ids for the same target', () => {
     const a = target({ label: 'Save' });
     const b = target({ label: 'Close' });

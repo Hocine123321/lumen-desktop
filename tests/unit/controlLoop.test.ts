@@ -3,10 +3,12 @@ import {
   MAX_REPLAN_STEPS,
   MAX_REPLANS,
   MAX_TOTAL_STEPS,
+  boundReplanPlan,
   canReplan,
   decideAfterFailure,
   remainingStepBudget,
   replanContextFor,
+  replanStepLimit,
   scriptedReplanSteps,
   unexpectedScreenChange
 } from '../../src/shared/controlLoop';
@@ -65,5 +67,26 @@ describe('control loop policy', () => {
   it('computes the remaining step budget', () => {
     expect(remainingStepBudget(0)).toBe(MAX_TOTAL_STEPS);
     expect(remainingStepBudget(MAX_TOTAL_STEPS)).toBe(0);
+  });
+
+  it('bounds replanned plans to four steps and the remaining total budget', () => {
+    expect(replanStepLimit(0)).toBe(MAX_REPLAN_STEPS);
+    expect(replanStepLimit(MAX_TOTAL_STEPS - 2)).toBe(2);
+    expect(replanStepLimit(MAX_TOTAL_STEPS)).toBe(0);
+    const base = getScriptedPlan('show-me');
+    const plan = {
+      ...base,
+      steps: Array.from({ length: MAX_REPLAN_STEPS + 2 }, (_, index) => ({
+        ...base.steps[0],
+        id: `step-${index}`,
+        label: `Step ${index + 1}`
+      }))
+    };
+    expect(plan.steps.length).toBeGreaterThan(MAX_REPLAN_STEPS);
+    expect(boundReplanPlan(plan, 0).steps).toHaveLength(MAX_REPLAN_STEPS);
+    expect(boundReplanPlan(plan, MAX_TOTAL_STEPS - 1).steps).toHaveLength(1);
+    expect(boundReplanPlan(plan, MAX_TOTAL_STEPS).steps).toHaveLength(0);
+    const small = getScriptedPlan('show-me');
+    expect(boundReplanPlan(small, 0)).toBe(small);
   });
 });

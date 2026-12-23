@@ -6,12 +6,10 @@ import {
   type Page
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { Message, sessionBus, type MessageBus } from 'dbus-next';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,7 +34,6 @@ interface SwayNode {
   name?: string | null;
   app_id?: string | null;
   shell?: string;
-  pid?: number;
   visible?: boolean;
   focused?: boolean;
   rect?: { x: number; y: number; width: number; height: number };
@@ -73,8 +70,7 @@ function describeSwayNode(node: SwayNode): string {
     ? `${node.rect.x},${node.rect.y} ${node.rect.width}x${node.rect.height}`
     : 'no-rect';
   const shell = node.shell ? `/${node.shell}` : '';
-  const pid = typeof node.pid === 'number' ? ` pid=${node.pid}` : '';
-  return `${node.name ?? '(unnamed)'} [${node.app_id ?? 'no-app-id'}${shell}${pid}] ${rect} ${
+  return `${node.name ?? '(unnamed)'} [${node.app_id ?? 'no-app-id'}${shell}] ${rect} ${
     node.visible === false ? 'hidden' : 'visible'
   }${node.focused ? ' focused' : ''}`;
 }
@@ -87,163 +83,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   return Promise.race([promise, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
   });
-}
-
-async function dbusCall(
-  bus: MessageBus,
-  destination: string,
-  objectPath: string,
-  iface: string,
-  member: string,
-  signature = '',
-  body: unknown[] = []
-): Promise<unknown[]> {
-  const message = new Message({ destination, path: objectPath, interface: iface, member, signature, body });
-  const reply = await bus.call(message);
-  return reply?.body ?? [];
-}
-
-async function atspiSummary(): Promise<string> {
-  let helper: MessageBus | null = null;
-  let bus: MessageBus | null = null;
-  try {
-    helper = sessionBus();
-    const addressBody = await withTimeout(
-      dbusCall(helper, 'org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress'),
-      1500,
-      'GetAddress'
-    );
-    const address = typeof addressBody[0] === 'string' ? addressBody[0].trim() : '';
-    if (!address) return 'atspi: no accessibility bus address';
-    bus = sessionBus({ busAddress: address });
-    const a11yBus = bus;
-    const rootBody = await withTimeout(
-      dbusCall(
-        a11yBus,
-        'org.a11y.atspi.Registry',
-        '/org/a11y/atspi/accessible/root',
-        'org.a11y.atspi.Accessible',
-        'GetChildren'
-      ),
-      2000,
-      'registry GetChildren'
-    );
-    const apps = Array.isArray(rootBody[0]) ? (rootBody[0] as Array<[string, string]>) : [];
-    const parts: string[] = [];
-    for (const [dest, appPath] of apps.slice(0, 8)) {
-      if (typeof dest !== 'string' || typeof appPath !== 'string') continue;
-      let name = dest;
-      try {
-        const nameBody = await withTimeout(
-          dbusCall(a11yBus, dest, appPath, 'org.freedesktop.DBus.Properties', 'Get', 'ss', [
-            'org.a11y.atspi.Accessible',
-            'Name'
-          ]),
-          1000,
-          'app Name'
-        );
-        const variant = nameBody[0];
-        if (variant && typeof variant === 'object' && 'value' in variant) {
-          const value = (variant as { value: unknown }).value;
-          if (typeof value === 'string' && value) name = value;
-        }
-      } catch {
-        // Keep the bus name as the app label.
-      }
-      try {
-        const kidsBody = await withTimeout(
-          dbusCall(a11yBus, dest, appPath, 'org.a11y.atspi.Accessible', 'GetChildren'),
-          1000,
-          'app GetChildren'
-        );
-        const kids = Array.isArray(kidsBody[0]) ? (kidsBody[0] as Array<[string, string]>) : [];
-        const summaries: string[] = [];
-        for (const [kdest, kpath] of kids.slice(0, 4)) {
-          if (typeof kdest !== 'string' || typeof kpath !== 'string') continue;
-          let role = '?';
-          let kname = '';
-          try {
-            const roleBody = await withTimeout(
-              dbusCall(a11yBus, kdest, kpath, 'org.a11y.atspi.Accessible', 'GetRoleName'),
-              800,
-              'role'
-            );
-            if (typeof roleBody[0] === 'string') role = roleBody[0];
-            const knameBody = await withTimeout(
-              dbusCall(a11yBus, kdest, kpath, 'org.freedesktop.DBus.Properties', 'Get', 'ss', [
-                'org.a11y.atspi.Accessible',
-                'Name'
-              ]),
-              800,
-              'kid Name'
-            );
-            const variant = knameBody[0];
-            if (variant && typeof variant === 'object' && 'value' in variant) {
-              const value = (variant as { value: unknown }).value;
-              if (typeof value === 'string') kname = value;
-            }
-          } catch {
-            // Keep placeholder values for unreadable children.
-          }
-          let states = '?';
-          let extents = '?';
-          try {
-            const stateBody = await withTimeout(
-              dbusCall(a11yBus, kdest, kpath, 'org.a11y.atspi.Accessible', 'GetState'),
-              800,
-              'state'
-            );
-            const words = Array.isArray(stateBody[0])
-              ? (stateBody[0] as unknown[]).filter(
-                  (word): word is number => typeof word === 'number'
-                )
-              : [];
-            const decoded: number[] = [];
-            for (let index = 0; index < words.length * 32; index += 1) {
-              if (((words[Math.floor(index / 32)] >>> (index % 32)) & 1) === 1) {
-                decoded.push(index);
-              }
-            }
-            states = decoded.join(',');
-          } catch {
-            // Leave states unknown.
-          }
-          try {
-            const extentsBody = await withTimeout(
-              dbusCall(a11yBus, kdest, kpath, 'org.a11y.atspi.Component', 'GetExtents', 'u', [0]),
-              800,
-              'extents'
-            );
-            extents = JSON.stringify(extentsBody);
-          } catch {
-            // Leave extents unknown.
-          }
-          summaries.push(
-            `${kname || '(unnamed)'}:${role} states=${states} extents=${extents}`
-          );
-        }
-        parts.push(`${name} [${kids.length} kids: ${summaries.join(', ')}]`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        parts.push(`${name} [children failed: ${message}]`);
-      }
-    }
-    return `atspi apps (${apps.length}): ${parts.join(' | ') || '(none)'}`;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return `atspi: unavailable (${message})`;
-  } finally {
-    try {
-      bus?.disconnect();
-    } catch {
-      // Already disconnected.
-    }
-    try {
-      helper?.disconnect();
-    } catch {
-      // Already disconnected.
-    }
-  }
 }
 
 async function uiDiagnostics(label: string): Promise<string> {
@@ -272,42 +111,6 @@ async function uiDiagnostics(label: string): Promise<string> {
     .catch(() => null);
   lines.push(`start-capture disabled: ${String(startDisabled)}`);
   try {
-    const { stdout } = await execFileAsync(
-      'gsettings',
-      ['get', 'org.gnome.desktop.interface', 'toolkit-accessibility'],
-      { timeout: 2000 }
-    );
-    lines.push(`toolkit-accessibility: ${stdout.trim()}`);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`toolkit-accessibility: unavailable (${message})`);
-  }
-  lines.push(await atspiSummary());
-  try {
-    const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_workspaces'], {
-      timeout: 3000
-    });
-    const workspaces = JSON.parse(stdout) as Array<{
-      name?: string;
-      layout?: string;
-      visible?: boolean;
-      focused?: boolean;
-    }>;
-    lines.push(
-      `sway workspaces: ${
-        workspaces
-          .map(
-            (workspace) =>
-              `${workspace.name ?? '?'}(${workspace.layout ?? '?'}${workspace.visible ? ',visible' : ''}${workspace.focused ? ',focused' : ''})`
-          )
-          .join(' | ') || '(none)'
-      }`
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`sway workspaces: unavailable (${message})`);
-  }
-  try {
     const windows = await swayWindowNodes();
     lines.push(`sway windows: ${windows.map(describeSwayNode).join(' | ') || '(none)'}`);
   } catch (error) {
@@ -330,175 +133,6 @@ async function uiDiagnostics(label: string): Promise<string> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     lines.push(`electron windows: unavailable (${message})`);
-  }
-  try {
-    mkdirSync('test-results-wayland', { recursive: true });
-    const shotPath = 'test-results-wayland/grim-desktop.png';
-    await execFileAsync('grim', [shotPath], { timeout: 5000 });
-    const { stdout } = await execFileAsync('tesseract', [shotPath, 'stdout'], {
-      timeout: 10_000
-    });
-    lines.push(`grim OCR: ${stdout.replace(/\s+/g, ' ').trim().slice(0, 600) || '(none)'}`);
-    const psm11 = await execFileAsync('tesseract', [shotPath, 'stdout', '--psm', '11'], {
-      timeout: 10_000
-    }).catch(() => ({ stdout: '' }));
-    lines.push(
-      `grim psm11 OCR: ${psm11.stdout.replace(/\s+/g, ' ').trim().slice(0, 400) || '(none)'}`
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`grim OCR: unavailable (${message})`);
-  }
-  try {
-    const preview = await page.evaluate(() => {
-      const img = document.querySelector(
-        'img[data-testid="capture-preview"]'
-      ) as HTMLImageElement | null;
-      return img ? { src: img.src, width: img.naturalWidth, height: img.naturalHeight } : null;
-    });
-    if (preview && preview.src.startsWith('data:image/')) {
-      mkdirSync('test-results-wayland', { recursive: true });
-      const previewPath = 'test-results-wayland/preview.jpg';
-      writeFileSync(
-        previewPath,
-        Buffer.from(preview.src.slice(preview.src.indexOf(',') + 1), 'base64')
-      );
-      const { stdout } = await execFileAsync('tesseract', [previewPath, 'stdout'], {
-        timeout: 10_000
-      });
-      lines.push(
-        `preview ${preview.width}x${preview.height} OCR: ${stdout.replace(/\s+/g, ' ').trim().slice(0, 600) || '(none)'}`
-      );
-    } else {
-      lines.push('preview: none');
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`preview OCR: unavailable (${message})`);
-  }
-  try {
-    const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_inputs'], {
-      timeout: 3000
-    });
-    const inputs = JSON.parse(stdout) as Array<{
-      identifier?: string;
-      name?: string;
-      type?: string;
-      libinput?: { accel_speed?: number; accel_profile?: string };
-    }>;
-    lines.push(
-      `sway inputs: ${
-        inputs
-          .map(
-            (input) =>
-              `${input.type ?? '?'}:${input.name ?? input.identifier ?? '?'}${
-                input.libinput
-                  ? `(accel=${input.libinput.accel_profile ?? '?'},speed=${input.libinput.accel_speed ?? '?'})`
-                  : ''
-              }`
-          )
-          .join(' | ') || '(none)'
-      }`
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`sway inputs: unavailable (${message})`);
-  }
-  let seatName = 'seat0';
-  try {
-    const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_seats'], {
-      timeout: 3000
-    });
-    const seats = JSON.parse(stdout) as Array<{
-      name?: string;
-      capabilities?: number;
-      devices?: Array<{ name?: string; type?: string }>;
-    }>;
-    if (seats[0]?.name) seatName = seats[0].name;
-    lines.push(
-      `sway seats: ${
-        seats
-          .map(
-            (seat) =>
-              `${seat.name ?? '?'}(caps=${seat.capabilities ?? 0},${
-                (seat.devices ?? [])
-                  .map((device) => `${device.type ?? '?'}:${device.name ?? '?'}`)
-                  .join('+') || 'no-devices'
-              })`
-          )
-          .join(' | ') || '(none)'
-      }`
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`sway seats: unavailable (${message})`);
-  }
-  try {
-    const raw = await readFile('/proc/bus/input/devices', 'utf8');
-    const devices = raw
-      .split(/\n\n+/)
-      .map((block) => {
-        const name = /N: Name="([^"]*)"/.exec(block)?.[1] ?? '';
-        const handlers = /H: Handlers=(.*)/.exec(block)?.[1] ?? '';
-        return name ? `${name} [${handlers.trim()}]` : '';
-      })
-      .filter(Boolean);
-    lines.push(`input devices: ${devices.join(' | ') || '(none)'}`);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`input devices: unavailable (${message})`);
-  }
-  try {
-    const entries = readdirSync('/dev/input').map((entry) => {
-      try {
-        const info = statSync(path.join('/dev/input', entry));
-        return `${entry}:${(info.mode & 0o777).toString(8)}`;
-      } catch {
-        return entry;
-      }
-    });
-    lines.push(`/dev/input: ${entries.join(' ') || '(none)'}`);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    lines.push(`/dev/input: unavailable (${message})`);
-  }
-  if (targetChild && targetChild.exitCode === null) {
-    try {
-      await execFileAsync('ydotool', ['mousemove', '--absolute', '-x', '640', '-y', '71'], {
-        timeout: 3000
-      });
-      await wait(300);
-      await execFileAsync('swaymsg', [`seat ${seatName} cursor press button1`], {
-        timeout: 3000
-      });
-      await execFileAsync('swaymsg', [`seat ${seatName} cursor release button1`], {
-        timeout: 3000
-      });
-      await wait(500);
-      if (targetChild.exitCode === null) {
-        lines.push('ydotool move + sway click at 640,71: target still running');
-        await execFileAsync('swaymsg', [`seat ${seatName} cursor set 640 71`], {
-          timeout: 3000
-        });
-        await execFileAsync('swaymsg', [`seat ${seatName} cursor press button1`], {
-          timeout: 3000
-        });
-        await execFileAsync('swaymsg', [`seat ${seatName} cursor release button1`], {
-          timeout: 3000
-        });
-        await wait(500);
-        lines.push(
-          `sway cursor set + click at 640,71: target ${
-            targetChild.exitCode === null ? 'still running' : `exit=${targetChild.exitCode}`
-          }`
-        );
-      } else {
-        lines.push(`ydotool move + sway click at 640,71: target exit=${targetChild.exitCode}`);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      lines.push(`sway/ydotool click probe failed: ${message}`);
-    }
   }
   if (targetChild) {
     const exit = targetChild.exitCode ?? targetChild.signalCode ?? 'running';
@@ -714,7 +348,7 @@ test.describe.serial('Lumen native Wayland session', () => {
       throw error;
     }
     const log = page.getByTestId('action-log');
-    await expect(log).toContainText('ydotool click on "OK"');
+    await expect(log).toContainText('ydotool click on "OK" (button, accessibility');
     await expect(page.getByTestId('observation')).toContainText('Lumen Wayland target');
   });
 });

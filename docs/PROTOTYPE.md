@@ -6,7 +6,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 
 - [x] Electron app runs on Linux x64 with X11/XWayland or native Wayland (`--ozone-platform` selected from the session; `LUMEN_FORCE_X11=1` forces X11).
 - [x] Live capture worker using `getDisplayMedia` (XDG desktop portal PipeWire on Wayland, Electron screen source on X11): 15–30 FPS change metadata with adaptive downshift, bounded in-memory snapshots, coalesced preview, one worker retry before fallback, fixture fallback, and a slower degraded desktopCapturer fallback.
-- [x] Semantic observation: active window via `xdotool` on X11 or AT-SPI on Wayland, accessibility targets and state signals via AT-SPI over D-Bus, OCR fallback via `tesseract` TSV parsing, and a de-duplicated active-window-aware UI graph.
+- [x] Semantic observation: active window via `xdotool` on X11 (AT-SPI's active state on Wayland when the toolkit reports it, best-effort), accessibility targets and state signals via AT-SPI over D-Bus, OCR fallback via `tesseract` TSV parsing, and a de-duplicated active-window-aware UI graph.
 - [x] Accessibility-first target resolution with OCR fallback, an optional vision adapter seam, resolution retries, disabled-target waits, ambiguity/alternative reporting, and confidence scoring.
 - [x] Transparent click-through overlay with highlight rectangle and status pill (best-effort positioning on Wayland).
 - [x] Real `xdotool` (X11) and `ydotool` (Wayland) clicks, typing, keys, and scrolling; fixture driver for deterministic tests.

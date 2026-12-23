@@ -77,7 +77,7 @@ jobs:
             xvfb openbox libgtk-3-0 libnss3 libasound2t64 libgbm1 \
             libxss1 libxtst6 libatspi2.0-0 libuuid1 libsecret-1-0 \
             libnotify4 xdg-utils at-spi2-core dbus-x11 python3-tk \
-            tesseract-ocr tesseract-ocr-eng grim \
+            tesseract-ocr tesseract-ocr-eng \
             python3-gi gir1.2-gtk-3.0 gsettings-desktop-schemas \
             sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber ydotool seatd
       - name: Install dependencies

@@ -1,6 +1,6 @@
 import { Message, sessionBus, type MessageBus } from 'dbus-next';
 import type { DesktopWindow, Rect, ResolvedTarget } from '../shared/types';
-import { mapAtspiRole } from '../shared/atspi';
+import { decodeAtspiStates, mapAtspiRole } from '../shared/atspi';
 import { normalizeText, truncate } from '../shared/targets';
 
 const ACCESSIBLE = 'org.a11y.atspi.Accessible';
@@ -267,17 +267,10 @@ async function readRoleName(bus: MessageBus, destination: string, path: string):
 async function readStates(bus: MessageBus, destination: string, path: string): Promise<number[]> {
   try {
     const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetState', '', [], 700);
-    // AT-SPI2 returns the state set as a 64-bit bitfield: an array of uint32 words
-    // where bit N (word N / 32, bit N % 32) means state N is set.
     const words = Array.isArray(body[0])
       ? body[0].filter((word): word is number => typeof word === 'number')
       : [];
-    const states: number[] = [];
-    for (let index = 0; index < words.length * 32; index += 1) {
-      const word = words[Math.floor(index / 32)];
-      if (((word >>> (index % 32)) & 1) === 1) states.push(index);
-    }
-    return states;
+    return decodeAtspiStates(words);
   } catch {
     return [];
   }

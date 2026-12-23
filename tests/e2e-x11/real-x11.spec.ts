@@ -464,7 +464,7 @@ test.describe.serial('Lumen real X11 session', () => {
     await expectExit(exit, 0);
     await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
     const log = page.getByTestId('action-log');
-    await expect(log).toContainText('xdotool click on "OK"');
+    await expect(log).toContainText('xdotool click on "OK" (button, accessibility');
     await expect(page.getByTestId('observation')).toContainText('Lumen AT-SPI target');
     await expect(page.getByTestId('observation')).toContainText('OCR: ready');
   });

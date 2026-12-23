@@ -375,7 +375,9 @@ export class ActionExecutor {
     let beforeError = '';
     if (verification?.kind === 'changed' && !fixture) {
       try {
-        beforeShot = await this.context.capture().snapshot();
+        // Wait for a frame captured right before the action so a stale frame
+        // cannot make an unrelated screen update look like the action's effect.
+        beforeShot = await this.context.capture().snapshotAfter(Date.now() - 50, 900);
       } catch (error) {
         beforeError = errorMessage(error);
       }
@@ -506,6 +508,7 @@ export class ActionExecutor {
       };
     }
 
+    const actionFinishedAt = Date.now();
     this.context.invalidateObservation();
 
     if (!ok) {
@@ -565,7 +568,14 @@ export class ActionExecutor {
 
     const verificationResult = fixture
       ? { verified: true, summary: `${describeVerification(verification)} (fixture)` }
-      : await this.verify(step, verification, resolved, beforeShot, beforeError);
+      : await this.verify(
+          step,
+          verification,
+          resolved,
+          beforeShot,
+          beforeError,
+          actionFinishedAt
+        );
     detail += `. ${verificationResult.verified ? 'Verified' : 'Not verified'}: ${
       verificationResult.summary
     }.`;
@@ -587,10 +597,15 @@ export class ActionExecutor {
     verification: VerificationSpec,
     resolved: ResolvedTarget | null,
     beforeShot: SnapshotFrame | null,
-    beforeError: string
+    beforeError: string,
+    actionFinishedAt: number
   ): Promise<{ verified: boolean; summary: string }> {
     const timeoutMs = Math.min(5000, Math.max(200, verification.timeoutMs ?? 1500));
     const deadline = Date.now() + timeoutMs;
+    const captureAfterAction = async (): Promise<SnapshotFrame> =>
+      this.context
+        .capture()
+        .snapshotAfter(actionFinishedAt, Math.min(600, Math.max(80, deadline - Date.now())));
 
     if (verification.kind === 'changed') {
       if (beforeError) {
@@ -608,7 +623,7 @@ export class ActionExecutor {
       for (;;) {
         if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
-          const after = await this.context.capture().snapshot();
+          const after = await captureAfterAction();
           lastRatio = this.differenceInRegion(beforeShot, after, display, region);
           if (lastRatio >= threshold) {
             return {
@@ -646,7 +661,7 @@ export class ActionExecutor {
       for (;;) {
         if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
-          const shot = await this.context.capture().snapshot();
+          const shot = await captureAfterAction();
           const ocr = await ocrImage(shot.image);
           if (ocr.status === 'unavailable') {
             lastNote = ocr.notice ?? 'OCR unavailable';
@@ -692,7 +707,7 @@ export class ActionExecutor {
       for (;;) {
         if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
-          const shot = await this.context.capture().snapshot();
+          const shot = await captureAfterAction();
           if (target) {
             const cropArea = expandRect(target.bounds, 16);
             const cropRect = imageRectFor(cropArea, display, shot.image.getSize());

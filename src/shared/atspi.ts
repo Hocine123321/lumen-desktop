@@ -1,5 +1,18 @@
 import type { SemanticRole } from './types';
 
+/**
+ * AT-SPI2's D-Bus GetState reply packs the state set into uint32 words:
+ * bit N % 32 of word floor(N / 32) means state N is set.
+ */
+export function decodeAtspiStates(words: number[]): number[] {
+  const states: number[] = [];
+  for (let index = 0; index < words.length * 32; index += 1) {
+    const word = words[Math.floor(index / 32)] >>> 0;
+    if (((word >>> (index % 32)) & 1) === 1) states.push(index);
+  }
+  return states;
+}
+
 export function mapAtspiRole(rawRole: string): SemanticRole {
   switch (rawRole.trim().toLowerCase()) {
     case 'push button':

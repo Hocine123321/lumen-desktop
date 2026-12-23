@@ -92,11 +92,16 @@ function displayVisible(target: ResolvedTarget, display: Rect | null): boolean {
 }
 
 export function buildUiGraph(input: UiGraphInput): ResolvedTarget[] {
-  const sortedAccessibility = [...input.accessibility].sort((a, b) => {
-    const aActive = targetIsActiveWindowCandidate(a, input.activeWindow) ? 1 : 0;
-    const bActive = targetIsActiveWindowCandidate(b, input.activeWindow) ? 1 : 0;
-    return bActive - aActive || a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x;
-  });
+  const sortedAccessibility = [...input.accessibility]
+    .filter((target) => {
+      if (input.excludeRect && centerInside(target.bounds, input.excludeRect)) return false;
+      return displayVisible(target, input.display ?? null);
+    })
+    .sort((a, b) => {
+      const aActive = targetIsActiveWindowCandidate(a, input.activeWindow) ? 1 : 0;
+      const bActive = targetIsActiveWindowCandidate(b, input.activeWindow) ? 1 : 0;
+      return bActive - aActive || a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x;
+    });
   const kept: ResolvedTarget[] = [input.scratch, ...sortedAccessibility];
   for (const source of [input.ocr, input.vision ?? []]) {
     for (const target of source) {

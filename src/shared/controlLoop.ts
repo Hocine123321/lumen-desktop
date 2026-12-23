@@ -64,6 +64,16 @@ export function remainingStepBudget(totalSteps: number): number {
   return Math.max(0, MAX_TOTAL_STEPS - totalSteps);
 }
 
+export function replanStepLimit(totalSteps: number): number {
+  return Math.min(MAX_REPLAN_STEPS, remainingStepBudget(totalSteps));
+}
+
+export function boundReplanPlan(plan: Plan, totalSteps: number): Plan {
+  const limit = replanStepLimit(totalSteps);
+  if (plan.steps.length <= limit) return plan;
+  return { ...plan, steps: plan.steps.slice(0, Math.max(0, limit)) };
+}
+
 export function scriptedReplanSteps(plan: Plan, completedLabels: string[]): Plan {
   const completed = new Set(completedLabels);
   const remaining = plan.steps.filter((step) => !completed.has(step.label));
