@@ -1,6 +1,8 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon, type IconName } from './icons';
+import { appendTranscript } from './voiceAudio';
+import { VoiceAudioEngine } from './voiceEngine';
 import {
   modeDecision,
   modeHint,
@@ -50,9 +52,12 @@ import type {
   Rect,
   ResolvedTarget,
   SessionMode,
+  SessionStatus,
   Settings,
   UpdateChannel,
-  UpdateState
+  UpdateState,
+  VoiceEvent,
+  VoiceStartResult
 } from '../../shared/types';
 
 const SCENARIO_REQUESTS: Record<ScenarioId, string> = {
@@ -71,6 +76,31 @@ interface CustomProviderDraft {
   format: CustomProviderFormat;
   headersText: string;
 }
+
+interface RunOptions {
+  promptOverride?: string;
+  scenario?: ScenarioId;
+  modeOverride?: SessionMode;
+}
+
+type VoiceUiStatus =
+  | 'idle'
+  | 'connecting'
+  | 'ready'
+  | 'listening'
+  | 'speaking'
+  | 'muted'
+  | 'error';
+
+const VOICE_STATUS_LABELS: Record<VoiceUiStatus, string> = {
+  idle: 'Idle',
+  connecting: 'Connecting…',
+  ready: 'Ready',
+  listening: 'Listening…',
+  speaking: 'Speaking…',
+  muted: 'Muted',
+  error: 'Error'
+};
 
 function draftFromCustomProfile(profile: CustomProviderProfile): CustomProviderDraft {
   return {
@@ -188,7 +218,15 @@ export default function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [request, setRequest] = useState('');
   const [scratch, setScratch] = useState('');
-  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceConnecting, setVoiceConnecting] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voicePttHeld, setVoicePttHeld] = useState(false);
+  const [voiceContinuous, setVoiceContinuous] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voicePlaying, setVoicePlaying] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const [voiceUserTranscript, setVoiceUserTranscript] = useState('');
+  const [voiceAssistantTranscript, setVoiceAssistantTranscript] = useState('');
   const [running, setRunning] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [observation, setObservation] = useState<DesktopObservation | null>(null);
@@ -199,6 +237,23 @@ export default function App() {
   const scratchValueRef = useRef('');
   const stoppedRef = useRef(false);
   const runLock = useRef(false);
+  const runFlowRef = useRef<(options?: RunOptions) => Promise<void>>(async () => undefined);
+  const sessionStatusRef = useRef<SessionStatus>('idle');
+  const voiceEngineRef = useRef<VoiceAudioEngine | null>(null);
+  const voiceConnectingRef = useRef(false);
+  const voiceActiveRef = useRef(false);
+  const voicePttHeldRef = useRef(false);
+  const voiceContinuousRef = useRef(false);
+  const voiceMutedRef = useRef(false);
+  const voicePlayingRef = useRef(false);
+  const voiceStreamingRef = useRef(false);
+  const voiceErrorRef = useRef('');
+  const voiceUserFinalRef = useRef('');
+  const voiceUserInterimRef = useRef('');
+  const voiceAssistantRef = useRef('');
+  const voiceUtteranceClosedRef = useRef(false);
+  const voiceSubmitTimerRef = useRef<number | null>(null);
+  const voiceStartTokenRef = useRef(0);
   const stopSessionRef = useRef<() => void>(() => undefined);
   const toggleSessionRef = useRef<() => void>(() => undefined);
   const sessionTabRef = useRef<HTMLButtonElement | null>(null);
@@ -430,12 +485,6 @@ export default function App() {
     void hideOverlay();
     addLog('info', 'Stopped by user. Driver actions are halted.');
   };
-
-  interface RunOptions {
-    promptOverride?: string;
-    scenario?: ScenarioId;
-    modeOverride?: SessionMode;
-  }
 
   const runFlow = async (options: RunOptions = {}): Promise<void> => {
     if (runLock.current) return;
@@ -860,16 +909,328 @@ export default function App() {
     }
   };
 
-  const voicePlaceholderDown = (): void => {
-    setVoiceListening(true);
-    addLog('info', 'Voice placeholder: listening (no microphone yet).');
+  const clearVoiceSubmitTimer = (): void => {
+    if (voiceSubmitTimerRef.current !== null) {
+      window.clearTimeout(voiceSubmitTimerRef.current);
+      voiceSubmitTimerRef.current = null;
+    }
   };
 
-  const voicePlaceholderUp = (): void => {
-    setVoiceListening(false);
-    const transcript = 'Summarize what is on screen and suggest the next click.';
+  const setVoiceErrorText = (message: string): void => {
+    voiceErrorRef.current = message;
+    setVoiceError(message);
+  };
+
+  const prepareVoiceUtterance = (): void => {
+    clearVoiceSubmitTimer();
+    voiceUserFinalRef.current = '';
+    voiceUserInterimRef.current = '';
+    voiceUtteranceClosedRef.current = false;
+    setVoiceUserTranscript('');
+    voiceAssistantRef.current = '';
+    setVoiceAssistantTranscript('');
+  };
+
+  const syncVoiceStreaming = (): void => {
+    const shouldStream =
+      voiceActiveRef.current &&
+      !voiceMutedRef.current &&
+      (voiceContinuousRef.current || voicePttHeldRef.current);
+    if (shouldStream === voiceStreamingRef.current) return;
+    voiceStreamingRef.current = shouldStream;
+    voiceEngineRef.current?.setStreaming(shouldStream);
+    if (!shouldStream && voiceActiveRef.current) {
+      window.lumen.voiceAudioEnd();
+    }
+  };
+
+  const finalizeVoiceTranscript = (): void => {
+    clearVoiceSubmitTimer();
+    const committed = voiceUserFinalRef.current.trim();
+    const interim = voiceUserInterimRef.current.trim();
+    const transcript = committed || interim;
+    voiceUserFinalRef.current = '';
+    voiceUserInterimRef.current = '';
+    voiceUtteranceClosedRef.current = true;
+    if (!transcript) return;
+    setVoiceUserTranscript(transcript);
     setRequest(transcript);
-    addLog('info', 'Voice placeholder: inserted a demo transcript.');
+    addLog('info', `Voice request: "${truncate(transcript, 120)}"`);
+    const status = sessionStatusRef.current;
+    const canStart =
+      !runLock.current && ['idle', 'listening', 'done', 'stopped', 'error'].includes(status);
+    if (!canStart) {
+      addLog(
+        'info',
+        'Voice request filled into Task; it will not start while a session is active.'
+      );
+      return;
+    }
+    void runFlowRef.current({ promptOverride: transcript });
+  };
+
+  const scheduleVoiceFinalize = (): void => {
+    clearVoiceSubmitTimer();
+    if (!voiceUserFinalRef.current.trim() && !voiceUserInterimRef.current.trim()) return;
+    voiceSubmitTimerRef.current = window.setTimeout(() => {
+      voiceSubmitTimerRef.current = null;
+      finalizeVoiceTranscript();
+    }, 500);
+  };
+
+  const markVoiceClosed = (): void => {
+    clearVoiceSubmitTimer();
+    const wasActive = voiceActiveRef.current || voiceConnectingRef.current;
+    voiceActiveRef.current = false;
+    voiceConnectingRef.current = false;
+    voicePttHeldRef.current = false;
+    voiceMutedRef.current = false;
+    voiceContinuousRef.current = false;
+    voiceStreamingRef.current = false;
+    setVoiceActive(false);
+    setVoiceConnecting(false);
+    setVoicePttHeld(false);
+    setVoiceMuted(false);
+    setVoiceContinuous(false);
+    voiceEngineRef.current?.stopCapture();
+    if (wasActive) addLog('info', 'Voice: connection closed.');
+  };
+
+  const startVoice = async (): Promise<void> => {
+    if (voiceConnectingRef.current) return;
+    if (voiceActiveRef.current) {
+      syncVoiceStreaming();
+      return;
+    }
+    const token = voiceStartTokenRef.current + 1;
+    voiceStartTokenRef.current = token;
+    setVoiceErrorText('');
+    voiceConnectingRef.current = true;
+    setVoiceConnecting(true);
+    addLog('info', 'Voice: connecting to Gemini Live 1…');
+    let result: VoiceStartResult;
+    try {
+      result = await window.lumen.voiceStart();
+    } catch (error) {
+      result = { ok: false, detail: `Voice start failed: ${errorMessage(error)}` };
+    }
+    if (voiceStartTokenRef.current !== token) return;
+    if (!result.ok) {
+      voiceConnectingRef.current = false;
+      voiceContinuousRef.current = false;
+      voiceStreamingRef.current = false;
+      setVoiceConnecting(false);
+      setVoiceContinuous(false);
+      setVoiceErrorText(result.detail);
+      addLog('error', result.detail);
+      return;
+    }
+    try {
+      await voiceEngineRef.current?.startCapture();
+    } catch (error) {
+      const message = `Microphone is unavailable for voice steering: ${errorMessage(error)}`;
+      voiceActiveRef.current = false;
+      voiceConnectingRef.current = false;
+      voicePttHeldRef.current = false;
+      voiceMutedRef.current = false;
+      voiceContinuousRef.current = false;
+      voiceStreamingRef.current = false;
+      setVoiceActive(false);
+      setVoiceConnecting(false);
+      setVoicePttHeld(false);
+      setVoiceMuted(false);
+      setVoiceContinuous(false);
+      setVoiceErrorText(message);
+      addLog('error', message);
+      voiceEngineRef.current?.stopCapture();
+      await window.lumen.voiceStop().catch(() => undefined);
+      return;
+    }
+    if (voiceStartTokenRef.current !== token) {
+      voiceEngineRef.current?.stopCapture();
+      return;
+    }
+    voiceConnectingRef.current = false;
+    voiceActiveRef.current = true;
+    setVoiceConnecting(false);
+    setVoiceActive(true);
+    addLog('info', 'Voice: Gemini Live 1 connected.');
+    if (!voicePttHeldRef.current && !voiceContinuousRef.current) {
+      addLog('info', 'Voice: ready — hold to talk or turn on Continuous.');
+    }
+    syncVoiceStreaming();
+  };
+
+  const stopVoice = async (): Promise<void> => {
+    voiceStartTokenRef.current += 1;
+    clearVoiceSubmitTimer();
+    const wasActive = voiceActiveRef.current || voiceConnectingRef.current;
+    const hadError = voiceErrorRef.current !== '';
+    voiceActiveRef.current = false;
+    voiceConnectingRef.current = false;
+    voicePttHeldRef.current = false;
+    voiceMutedRef.current = false;
+    voiceContinuousRef.current = false;
+    voiceStreamingRef.current = false;
+    setVoiceActive(false);
+    setVoiceConnecting(false);
+    setVoicePttHeld(false);
+    setVoiceMuted(false);
+    setVoiceContinuous(false);
+    setVoiceErrorText('');
+    voiceEngineRef.current?.stopCapture();
+    try {
+      await window.lumen.voiceStop();
+    } catch (error) {
+      addLog('error', `Voice stop failed: ${errorMessage(error)}`);
+    }
+    if (wasActive) addLog('info', 'Voice: stopped by user.');
+    else if (hadError) addLog('info', 'Voice: error cleared.');
+  };
+
+  const startPushToTalk = (): void => {
+    if (voicePttHeldRef.current) return;
+    voicePttHeldRef.current = true;
+    setVoicePttHeld(true);
+    voiceEngineRef.current?.stopPlayback();
+    if (voiceSubmitTimerRef.current !== null) finalizeVoiceTranscript();
+    if (!voiceContinuousRef.current) prepareVoiceUtterance();
+    addLog('info', 'Voice: push-to-talk held.');
+    void startVoice();
+  };
+
+  const endPushToTalk = (): void => {
+    if (!voicePttHeldRef.current) return;
+    voicePttHeldRef.current = false;
+    setVoicePttHeld(false);
+    const wasStreaming = voiceStreamingRef.current;
+    syncVoiceStreaming();
+    if (voiceActiveRef.current) {
+      if (wasStreaming && voiceStreamingRef.current) {
+        // Continuous mode keeps streaming, but PTT release still ends this utterance's audio.
+        window.lumen.voiceAudioEnd();
+      }
+      addLog('info', 'Voice: push-to-talk released.');
+      scheduleVoiceFinalize();
+    }
+  };
+
+  const voicePttKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    if (event.repeat || voicePttHeldRef.current) return;
+    event.preventDefault();
+    startPushToTalk();
+  };
+
+  const voicePttKeyUp = (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    endPushToTalk();
+  };
+
+  const toggleVoiceContinuous = (): void => {
+    const next = !voiceContinuousRef.current;
+    voiceContinuousRef.current = next;
+    setVoiceContinuous(next);
+    addLog('info', `Voice: continuous mode ${next ? 'on' : 'off'}.`);
+    if (next) {
+      if (!voiceActiveRef.current) {
+        prepareVoiceUtterance();
+        void startVoice();
+      } else {
+        syncVoiceStreaming();
+      }
+      return;
+    }
+    const wasStreaming = voiceStreamingRef.current;
+    syncVoiceStreaming();
+    if (voiceActiveRef.current) {
+      if (wasStreaming && voiceStreamingRef.current) window.lumen.voiceAudioEnd();
+      scheduleVoiceFinalize();
+    }
+  };
+
+  const toggleVoiceMute = (): void => {
+    if (!voiceActiveRef.current) return;
+    const next = !voiceMutedRef.current;
+    voiceMutedRef.current = next;
+    setVoiceMuted(next);
+    addLog('info', next ? 'Voice: microphone muted.' : 'Voice: microphone unmuted.');
+    syncVoiceStreaming();
+  };
+
+  const handleVoiceEvent = (event: VoiceEvent): void => {
+    switch (event.type) {
+      case 'status': {
+        if (event.state === 'ready') {
+          if (!voiceConnectingRef.current && !voiceActiveRef.current) return;
+          voiceActiveRef.current = true;
+          voiceConnectingRef.current = false;
+          setVoiceActive(true);
+          setVoiceConnecting(false);
+          syncVoiceStreaming();
+          return;
+        }
+        markVoiceClosed();
+        return;
+      }
+      case 'audio': {
+        if (!voiceActiveRef.current) return;
+        voiceEngineRef.current?.playChunk(event.data, event.mimeType);
+        return;
+      }
+      case 'input-transcript': {
+        if (!voiceActiveRef.current && !voiceConnectingRef.current) return;
+        if (event.interim) {
+          if (voiceUtteranceClosedRef.current) prepareVoiceUtterance();
+          voiceUserInterimRef.current = event.text;
+          setVoiceUserTranscript(
+            `${voiceUserFinalRef.current}${voiceUserInterimRef.current}`
+          );
+          return;
+        }
+        if (voiceUtteranceClosedRef.current) prepareVoiceUtterance();
+        if (event.text) {
+          voiceUserFinalRef.current = appendTranscript(voiceUserFinalRef.current, event.text);
+          voiceUserInterimRef.current = '';
+        }
+        setVoiceUserTranscript(voiceUserFinalRef.current);
+        if (event.finished) scheduleVoiceFinalize();
+        return;
+      }
+      case 'output-transcript': {
+        if (!voiceActiveRef.current) return;
+        if (event.text) {
+          voiceAssistantRef.current = appendTranscript(voiceAssistantRef.current, event.text);
+          setVoiceAssistantTranscript(voiceAssistantRef.current);
+        }
+        return;
+      }
+      case 'interrupted': {
+        if (voicePlayingRef.current) {
+          addLog('info', 'Voice: interrupted — playback stopped.');
+        }
+        voiceEngineRef.current?.stopPlayback();
+        return;
+      }
+      case 'turn-complete': {
+        return;
+      }
+      case 'voice-activity': {
+        if (!voiceActiveRef.current) return;
+        if (event.activity === 'start') {
+          if (voiceUtteranceClosedRef.current) prepareVoiceUtterance();
+          return;
+        }
+        scheduleVoiceFinalize();
+        return;
+      }
+      case 'error': {
+        setVoiceErrorText(event.message);
+        addLog('error', event.message);
+        return;
+      }
+    }
   };
 
   const checkForUpdates = async (): Promise<void> => {
@@ -920,6 +1281,38 @@ export default function App() {
 
   stopSessionRef.current = stopSession;
   toggleSessionRef.current = toggleSession;
+  runFlowRef.current = runFlow;
+  sessionStatusRef.current = session.status;
+
+  useEffect(() => {
+    const engine = new VoiceAudioEngine({
+      onAudioChunk: (data) => window.lumen.voiceAudio(data),
+      onSpeechStart: () => {
+        if (!voicePlayingRef.current) return;
+        voiceEngineRef.current?.stopPlayback();
+        addLog('info', 'Voice: barge-in detected — playback stopped.');
+      },
+      onPlaybackChange: (playing) => {
+        voicePlayingRef.current = playing;
+        setVoicePlaying(playing);
+      },
+      onError: (message) => {
+        voiceErrorRef.current = message;
+        setVoiceError(message);
+        addLog('error', `Voice audio: ${message}`);
+      }
+    });
+    voiceEngineRef.current = engine;
+    return () => {
+      engine.dispose();
+      voiceEngineRef.current = null;
+      void window.lumen.voiceStop().catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    return window.lumen.onVoiceEvent((event) => handleVoiceEvent(event));
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -1051,6 +1444,20 @@ export default function App() {
     running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
   const canRun =
     !controlsBusy && ['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status);
+  const voiceListening = voiceActive && !voiceMuted && (voiceContinuous || voicePttHeld);
+  const voiceStatus: VoiceUiStatus = voiceError
+    ? 'error'
+    : voiceConnecting
+      ? 'connecting'
+      : !voiceActive
+        ? 'idle'
+        : voiceMuted
+          ? 'muted'
+          : voicePlaying
+            ? 'speaking'
+            : voiceListening
+              ? 'listening'
+              : 'ready';
   const selectedCustomProfile =
     customProviders.find((profile) => profile.id === customProviderId) ?? null;
   const missingRequest = provider !== 'scripted' && !request.trim();
@@ -1571,14 +1978,27 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    className="button button-quiet"
+                    className={`button button-quiet voice-ptt ${voicePttHeld ? 'is-listening' : ''}`}
                     data-testid="push-to-talk"
-                    onPointerDown={voicePlaceholderDown}
-                    onPointerUp={voicePlaceholderUp}
-                    onPointerLeave={() => setVoiceListening(false)}
+                    onPointerDown={startPushToTalk}
+                    onPointerUp={endPushToTalk}
+                    onPointerLeave={endPushToTalk}
+                    onPointerCancel={endPushToTalk}
+                    onKeyDown={voicePttKeyDown}
+                    onKeyUp={voicePttKeyUp}
+                    onBlur={endPushToTalk}
+                    onContextMenu={(event) => event.preventDefault()}
+                    aria-pressed={voicePttHeld}
+                    title="Hold to talk with Gemini Live"
                   >
                     <Icon name="mic" size={17} />
-                    {voiceListening ? 'Listening…' : 'Hold to talk (placeholder)'}
+                    {voicePttHeld
+                      ? voiceConnecting || !voiceActive
+                        ? 'Connecting…'
+                        : voiceMuted
+                          ? 'Muted'
+                          : 'Listening…'
+                      : 'Hold to talk'}
                   </button>
                   <button
                     type="button"
@@ -1591,6 +2011,99 @@ export default function App() {
                   </button>
                 </div>
               </form>
+
+              <section className="voice-panel" aria-label="Voice steering" data-testid="voice-panel">
+                <div className="voice-head">
+                  <div className="voice-title">
+                    <span className="voice-icon">
+                      <Icon name="wave" size={18} />
+                    </span>
+                    <div>
+                      <h2>Voice steering</h2>
+                      <p>
+                        Hold to talk or use Continuous. Gemini Live transcribes speech, then the
+                        spoken request follows the same observe → plan → approval → execute path.
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`voice-status voice-status-${voiceStatus}`}
+                    data-testid="voice-status"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {VOICE_STATUS_LABELS[voiceStatus]}
+                  </span>
+                </div>
+                <div className="voice-controls">
+                  <button
+                    type="button"
+                    className="button button-quiet voice-toggle"
+                    data-testid="voice-continuous"
+                    aria-pressed={voiceContinuous}
+                    onClick={toggleVoiceContinuous}
+                  >
+                    <Icon name="refresh" size={16} />
+                    {voiceContinuous ? 'Continuous on' : 'Continuous off'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet voice-toggle"
+                    data-testid="voice-mute"
+                    aria-pressed={voiceMuted}
+                    onClick={toggleVoiceMute}
+                    disabled={!voiceActive}
+                  >
+                    <Icon name={voiceMuted ? 'micOff' : 'mic'} size={16} />
+                    {voiceMuted ? 'Unmute' : 'Mute'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button stop-button"
+                    data-testid="voice-stop"
+                    onClick={() => void stopVoice()}
+                    disabled={!voiceActive && !voiceConnecting && !voiceError}
+                  >
+                    <Icon name="stop" size={15} />
+                    Stop voice
+                  </button>
+                  <span className="voice-shortcut-note">
+                    <Icon name="shield" size={13} />
+                    Microphone audio streams to Gemini Live 1 only while voice is active.
+                  </span>
+                </div>
+                {voiceError ? (
+                  <p className="voice-error" data-testid="voice-error" role="alert">
+                    {voiceError}
+                  </p>
+                ) : null}
+                {voiceActive ||
+                voiceConnecting ||
+                voiceUserTranscript ||
+                voiceAssistantTranscript ||
+                voiceError ? (
+                  <div className="voice-transcripts">
+                    <div className="voice-transcript" data-testid="voice-user-transcript">
+                      <span className="voice-speaker">You</span>
+                      <p>
+                        {voiceUserTranscript ||
+                          (voiceListening
+                            ? 'Listening for your request…'
+                            : 'No spoken request yet.')}
+                      </p>
+                    </div>
+                    <div className="voice-transcript" data-testid="voice-assistant-transcript">
+                      <span className="voice-speaker">Gemini Live</span>
+                      <p>
+                        {voiceAssistantTranscript ||
+                          (voicePlaying
+                            ? 'Gemini Live is speaking…'
+                            : 'Live replies appear here.')}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
 
               {scriptedMode ? (
                 <section className="scenario-strip" aria-label="Scripted scenarios">

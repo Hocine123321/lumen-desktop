@@ -199,6 +199,38 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     await expect(page.getByTestId('action-log')).toContainText('Gemini API key is required');
   });
 
+  test('shows a clear error when voice steering has no Gemini key', async () => {
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('gemini-key').fill('');
+    await page.getByTestId('save-settings').click();
+    await expect(page.getByTestId('settings-save-status')).toContainText('Settings saved.');
+    await page.getByTestId('nav-session').click();
+
+    await expect(page.getByTestId('voice-status')).toHaveText('Idle');
+    await expect(page.getByTestId('push-to-talk')).toContainText('Hold to talk');
+    await page.getByTestId('voice-continuous').click();
+    await expect(page.getByTestId('voice-error')).toContainText(
+      'Gemini API key is required for voice steering.'
+    );
+    await expect(page.getByTestId('voice-status')).toHaveText('Error');
+    await expect(page.getByTestId('action-log')).toContainText(
+      'Gemini API key is required for voice steering.'
+    );
+    await expect(page.getByTestId('voice-continuous')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('voice-stop').click();
+    await expect(page.getByTestId('voice-status')).toHaveText('Idle');
+    await expect(page.getByTestId('voice-error')).toHaveCount(0);
+
+    const pushToTalk = page.getByTestId('push-to-talk');
+    await pushToTalk.hover();
+    await page.mouse.down();
+    await expect(page.getByTestId('voice-status')).toHaveText('Error');
+    await page.mouse.up();
+    await expect(pushToTalk).toContainText('Hold to talk');
+    await page.getByTestId('voice-stop').click();
+    await expect(page.getByTestId('voice-status')).toHaveText('Idle');
+  });
+
   test('shows clear errors when the OpenCode provider has no key', async () => {
     await page.getByTestId('nav-settings').click();
     await expect(page.getByTestId('opencode-key')).toBeVisible();

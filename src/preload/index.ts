@@ -13,7 +13,9 @@ import type {
   ResolvedTarget,
   SemanticTarget,
   Settings,
-  UpdateState
+  UpdateState,
+  VoiceEvent,
+  VoiceStartResult
 } from '../shared/types';
 
 const api: LumenApi = {
@@ -35,6 +37,20 @@ const api: LumenApi = {
   executeAction: (step: PlanStep) =>
     ipcRenderer.invoke('action:execute', step) as Promise<ActionResult>,
   driverSmoke: () => ipcRenderer.invoke('driver:smoke') as Promise<DriverResult>,
+  voiceStart: () => ipcRenderer.invoke('voice:start') as Promise<VoiceStartResult>,
+  voiceStop: () => ipcRenderer.invoke('voice:stop') as Promise<void>,
+  voiceAudio: (data: string) => {
+    ipcRenderer.send('voice:audio', data);
+  },
+  voiceAudioEnd: () => {
+    ipcRenderer.send('voice:audio-end');
+  },
+  onVoiceEvent: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, voiceEvent: VoiceEvent) =>
+      callback(voiceEvent);
+    ipcRenderer.on('voice:event', listener);
+    return () => ipcRenderer.removeListener('voice:event', listener);
+  },
   planWithGemini: (prompt: string, observation: DesktopObservation) =>
     ipcRenderer.invoke('provider:gemini', { prompt, observation }) as Promise<Plan>,
   planWithOpenCode: (prompt: string, observation: DesktopObservation) =>

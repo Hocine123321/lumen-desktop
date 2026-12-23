@@ -304,6 +304,23 @@ export interface DriverResult {
   driver: 'xdotool' | 'fixture';
 }
 
+export type VoiceConnectionState = 'ready' | 'closed';
+
+export type VoiceEvent =
+  | { type: 'status'; state: VoiceConnectionState }
+  | { type: 'audio'; data: string; mimeType: string }
+  | { type: 'input-transcript'; text: string; interim: boolean; finished: boolean }
+  | { type: 'output-transcript'; text: string; finished: boolean }
+  | { type: 'interrupted' }
+  | { type: 'turn-complete' }
+  | { type: 'voice-activity'; activity: 'start' | 'end' }
+  | { type: 'error'; message: string };
+
+export interface VoiceStartResult {
+  ok: boolean;
+  detail: string;
+}
+
 export interface LumenApi {
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<Settings>;
@@ -315,6 +332,11 @@ export interface LumenApi {
   resolveTarget(target: SemanticTarget): Promise<ResolvedTarget | null>;
   executeAction(step: PlanStep): Promise<ActionResult>;
   driverSmoke(): Promise<DriverResult>;
+  voiceStart(): Promise<VoiceStartResult>;
+  voiceStop(): Promise<void>;
+  voiceAudio(data: string): void;
+  voiceAudioEnd(): void;
+  onVoiceEvent(callback: (event: VoiceEvent) => void): () => void;
   planWithGemini(prompt: string, observation: DesktopObservation): Promise<Plan>;
   planWithOpenCode(prompt: string, observation: DesktopObservation): Promise<Plan>;
   listOpenCodeModels(apiKey: string): Promise<OpenCodeModel[]>;

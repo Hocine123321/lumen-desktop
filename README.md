@@ -1,6 +1,6 @@
 # Lumen
 
-**Lumen** is a Linux desktop control harness: continuous real screen capture, accessibility-first semantic targeting (AT-SPI) with OCR fallback, verified mouse/keyboard actions, approval gates for send/delete, live text-only planners (Gemini 4 Neon, OpenCode Console, and custom provider profiles), and a scripted test mode. It uses **no OpenAI models**.
+**Lumen** is a Linux desktop control harness: continuous real screen capture, accessibility-first semantic targeting (AT-SPI) with OCR fallback, verified mouse/keyboard actions, approval gates for send/delete, live text-only planners (Gemini 4 Neon, OpenCode Console, and custom provider profiles), Gemini Live 1 voice steering, and a scripted test mode. It uses **no OpenAI models**.
 
 This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite.
 
@@ -18,7 +18,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - **Custom provider profiles:** add, edit, delete, and select local profiles in Settings with name, base URL, API key, model, request format, and optional headers; Test connection reports success or failure inline.
 - **Scripted test mode:** keep deterministic plans for tests and offline demos (`LUMEN_PROVIDER=scripted` or the Provider selector).
 - Read-only / dry-run / drive modes; prompt-injection warning; session timer; structured action log; scripted demos and driver smoke test.
-- Push-to-talk placeholder (no microphone or STT yet).
+- **Voice steering:** push-to-talk and continuous microphone input through Gemini Live 1 (using the saved Gemini API key or `GEMINI_API_KEY`), with visible Connecting/Listening/Speaking/Muted/Error states, live user and model transcripts, mute, barge-in that stops playback when you speak, and an explicit **Stop voice** control. Spoken requests enter the Task field and use the same observe → plan → approval → execute path; raw audio is never written to disk.
 - Signed Linux releases: Ed25519 signatures on the AppImage, deb, checksums, provenance, and channel manifests, plus GitHub build-provenance attestations.
 - Stable/beta update channels with staged rollout, signed AppImage self-updates, verified deb downloads, rollback, and a post-update health check; updates pause during active sessions.
 - GitHub Actions CI, signed Linux installer builds (`AppImage` + `.deb`), per-commit automatic releases (`0.2.0`, `0.3.0`, …), and release/channel workflows.
@@ -75,9 +75,10 @@ The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, 
 2. Return to **Session** and choose a mode in the left sidebar. **Read only** observes and highlights; **Dry run** resolves targets and logs actions without sending them; **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
 3. Click **Start capture** in the Session sidebar to see the continuous live desktop preview.
 4. Describe a task in the request box, for example `Click OK`, or `Type "hello" into the scratch field`, then click **Plan & run**.
-5. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and transcript.
-6. If a send or delete step needs approval, review the target in the approval modal and choose **Approve** or **Deny**.
-7. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Errors stop the session and stay visible until the next run.
+5. For voice steering, save a Gemini API key, then hold **Hold to talk** or turn on **Continuous** in the Voice steering panel. The panel shows Connecting/Listening/Speaking/Muted/Error states and live You/Gemini Live transcripts. Speak during a reply to stop playback (barge-in), use **Mute** to pause microphone input, and **Stop voice** to end the session. When an utterance finishes, the transcript fills the Task field and starts the same plan/approval path, or stays in the Task field if a session is already active.
+6. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and transcript.
+7. If a send or delete step needs approval, review the target in the approval modal and choose **Approve** or **Deny**.
+8. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Errors stop the session and stay visible until the next run.
 
 Global shortcuts: `Ctrl/Cmd+Shift+Space` toggles a session run, `Ctrl/Cmd+Shift+X` stops. Shortcuts are disabled in the Playwright runs.
 
@@ -98,6 +99,10 @@ For fixture-only runs, also set `LUMEN_CAPTURE=fixture` and `LUMEN_DRIVER=fixtur
 Gemini 4 Neon is the default Provider. Lumen sends the request text plus a compact semantic observation (active window, accessibility/OCR capability status, and visible target roles/labels from other apps plus the scratch field) to `gemini-4-neon` and expects strict JSON. No screenshot is uploaded and no OpenAI model or key is used. Screen text is treated as untrusted data in the planner prompt.
 
 The key is stored in the app's local `settings.json` under the Electron user data folder. It is never written to logs. For a production build, replace this with OS keychain storage.
+
+## Voice steering (Gemini Live 1)
+
+The Voice steering panel uses Gemini Live 1 (`models/gemini-live-1`) over a raw WebSocket to the Gemini Live `BidiGenerateContent` endpoint and the same Gemini API key saved in Settings or `GEMINI_API_KEY`. The main process owns the key and WebSocket and never logs either; the renderer captures microphone audio at 16 kHz mono PCM16 and plays 24 kHz PCM16 responses. Push-to-talk streams only while held, Continuous streams with the server's automatic activity detection and stops playback on local speech (barge-in), **Mute** pauses microphone streaming, and **Stop voice** closes the session and releases the microphone. Live input and output transcripts stay visible in the panel. Finalized spoken requests are inserted into the Task field and use the existing text planner, approval, and verification flow; raw audio is never written to local disk.
 
 ## OpenCode Console planner
 
@@ -184,7 +189,7 @@ GitHub Actions:
 - OCR is line-level text recognition via `tesseract`; it is not a vision model and may miss small or stylized controls.
 - Verification is bounded (screen diff, OCR text, window title); actions that produce no visible change can be reported as unverified.
 - Send/delete approval is a per-plan gate before execution; there is no per-step re-approval yet.
-- Voice is a UI placeholder; no microphone, STT, TTS, or live Gemini Live audio.
+- Voice steering requires a Gemini Live 1 session with a Gemini API key (the saved Gemini key or `GEMINI_API_KEY`); microphone audio streams directly to Google while voice is active and is not written to local disk. Finalized spoken transcripts go through the existing text planner and approval path rather than acting as a separate planner. There is no local/on-device STT or wake-word fallback yet.
 - No OpenAI models or packages. Gemini 4 Neon, OpenCode Console, and user-defined custom profiles are the live planners.
 - AppImage self-update is supported; deb builds download and verify the package but rely on the system package manager to install it.
 - Without `LUMEN_SIGNING_PRIVATE_KEY`, workflows sign with an ephemeral per-run Ed25519 key whose public key is published with that release; set the secret for a persistent signer and optional public-key pinning (`LUMEN_UPDATE_PINNED_PUBLIC_KEY`).
@@ -200,6 +205,8 @@ GitHub Actions:
 - `src/main/resolver.ts` — accessibility-first semantic target ranking and resolution.
 - `src/main/actions.ts` — semantic action execution and verification.
 - `src/main/updateManager.ts` — signed update checks, staged rollout, install/rollback, and post-update health checks.
+- `src/main/voice.ts` — Gemini Live 1 WebSocket session, setup payload, and server message normalization.
+- `src/renderer/src/voiceAudio.ts` / `voiceEngine.ts` — PCM conversion, transcript accumulation, microphone capture, VAD barge-in, and audio playback.
 - `src/shared/updates.ts` / `updateSchemas.ts` — update version/rollout logic and manifest schemas.
 - `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
 - `scripts/next-release-version.mjs` — automatic minor-version bump for per-commit releases.
@@ -208,7 +215,7 @@ GitHub Actions:
 - `src/renderer/` — React UI, icons, and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
 - `tests/unit/` — Vitest unit tests (desktop session, update manager, release signing scripts, policy, state machine, providers, helpers).
-- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, signed update install/rollback flow).
+- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, missing-key voice steering, signed update install/rollback flow).
 - `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real capture, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing).
 - `docs/PROTOTYPE.md` — prototype acceptance and handoff notes.
 - `docs/RELEASE_PIPELINE.md` — signed release workflows, update channels, staged rollout, rollback, and recovery plan.

@@ -14,6 +14,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Pause for approval on send/delete in Drive mode; read-only and dry-run skip real input.
 - [x] Live text-only Gemini planner as the default provider and OpenCode Console as a selectable planner (default non-OpenAI `qwen3.8-omni-flash`, model refresh, clear errors); no OpenAI model or key.
 - [x] Custom AI provider profiles in Settings: add, edit, delete, and select local profiles with name, base URL, API key, model, OpenAI-style chat completions or Gemini-style generateContent format, optional headers, and an inline Test connection result; profiles and keys stay local and are never logged.
+- [x] Voice steering with Gemini Live 1 (raw WebSocket): push-to-talk and continuous microphone input, 16 kHz PCM16 input and 24 kHz PCM16 playback, mute, local speech barge-in that stops playback, visible Connecting/Listening/Speaking/Muted/Error states, live user and model transcripts, an explicit Stop voice control, and finalized spoken requests routed into the existing plan and approval flow.
 - [x] Scripted provider retained for tests (`LUMEN_PROVIDER=scripted`): Show me, Type a note, Approval demo, Prompt-injection demo.
 - [x] Special Scratch field target: focus Lumen, type with `xdotool`, verify the DOM value.
 - [x] Clear session, approval, and error states; action log with target source and verification evidence.
@@ -60,6 +61,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 13. In **Settings → Providers → Custom AI providers**, add a profile with a name, base URL, API key, model, request format, and optional headers; click **Test connection** and confirm the inline success or failure. Select **Use**, save settings, run a task, then edit and delete the profile and confirm the list updates. Confirm profiles and keys remain local and never appear in the action log.
 14. Open **Settings → Updates**, choose stable or beta and save settings, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
 15. Resize the window and navigate between **Session** and **Settings** with the keyboard: confirm tabs, controls, empty/loading/error/approval states, and focus outlines remain usable at narrow widths.
+16. Save a Gemini API key, return to **Session**, and hold **Hold to talk** (or turn on **Continuous**) and say a short request such as `Show me where to click`. Confirm the Voice steering panel shows Connecting/Listening/Speaking states, live user and model transcripts appear, speaking during a reply stops playback (barge-in), **Mute** pauses microphone input, **Stop voice** ends the session and releases the microphone, and the finalized transcript runs through the normal observation, plan, and approval path. With no Gemini key, confirm the panel and transcript show the clear missing-key error before any microphone permission is needed.
 
 ## Known limitations to carry into Plan 2
 
@@ -68,7 +70,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 - Accessibility depends on target apps exposing AT-SPI; OCR fallback is line-level, not a vision model.
 - Verification is bounded (screen diff, OCR, window title); invisible changes may report unverified.
 - Approval is a plan-level gate before execution; no per-step re-approval yet.
-- No real voice/microphone/STT/TTS; push-to-talk only inserts a demo transcript.
+- Voice steering requires a Gemini API key and streams microphone audio to Gemini Live 1 while active; finalized transcripts go through the existing text planner and approval path, and raw audio is not stored. No local/on-device STT or wake-word fallback yet.
 - AppImage updates are signed, staged, health-checked, and reversible; deb builds only download and verify the package for the system package manager. Auto-update is AppImage-only, and persistent signing requires the `LUMEN_SIGNING_PRIVATE_KEY` secret. No enterprise SSO/DLP/audit export.
 - API key is stored in local `settings.json` (documented limitation), not OS keychain yet.
 
@@ -77,6 +79,6 @@ Use a test account and a non-production machine. Keep password managers closed.
 - Decide native Wayland support (PipeWire/portal + `ydotool`/`uinput`) and arm64/Windows/macOS builds.
 - Upgrade preview to live video/high-FPS capture and add richer action verification.
 - Add per-step approvals, prompt-injection firewall, allowlists, audit/replay, retention/ZDR.
-- Add real voice with push-to-talk/local STT or provider voice.
+- Add on-device STT/local voice fallback, wake-word support, and richer barge-in/VAD tuning.
 - Replace local settings API key with OS keychain storage.
 - Publish reproducible benchmark results and third-party verification.

@@ -8,6 +8,8 @@ export type IconName =
   | 'play'
   | 'stop'
   | 'mic'
+  | 'micOff'
+  | 'wave'
   | 'eye'
   | 'eyeOff'
   | 'camera'
@@ -65,6 +67,14 @@ const iconPaths: Record<IconName, ReactNode> = {
       <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6" />
     </>
   ),
+  micOff: (
+    <>
+      <path d="M9 6a3 3 0 0 1 6 0v4M15 12.5v1a3 3 0 0 1-4.6 2.6" />
+      <path d="M5.5 11.5a6.5 6.5 0 0 0 10.9 4.8M12 18v3M9 21h6" />
+      <path d="M4 4l16 16" />
+    </>
+  ),
+  wave: <path d="M4 10v4M8 6.5v11M12 4v16M16 7.5v9M20 10v4" />,
   eye: (
     <>
       <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />

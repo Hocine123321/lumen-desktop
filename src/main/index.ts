@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, screen, session } from 'electron';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { CaptureService } from './capture';
@@ -26,11 +26,13 @@ import { ActionExecutor } from './actions';
 import { closeAccessibility } from './accessibility';
 import { observeDesktop, invalidateObservationCache, scratchResolvedTarget } from './observe';
 import { UpdateManager } from './updateManager';
+import { GEMINI_LIVE_WS_BASE, VoiceSession } from './voice';
 
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform', 'x11');
   app.commandLine.appendSwitch('enable-transparent-visuals');
 }
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.env.LUMEN_E2E === '1') {
   app.disableHardwareAcceleration();
 }
@@ -48,11 +50,17 @@ let overlay: OverlayController | null = null;
 let capture: CaptureService | null = null;
 let settingsStore: SettingsStore | null = null;
 let updateManager: UpdateManager | null = null;
+let voiceSession: VoiceSession | null = null;
 let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
 
 const xdotoolDriver = new XdotoolDriver();
 const fixtureDriver = new FixtureDriver();
+
+function disposeVoice(): void {
+  voiceSession?.stop();
+  voiceSession = null;
+}
 
 function preloadPath(): string {
   return path.join(__dirname, '../preload/index.js');
@@ -176,6 +184,7 @@ function createMainWindow(): BrowserWindow {
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
     capture?.stop();
+    disposeVoice();
   });
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -341,6 +350,40 @@ function registerIpc(): void {
     updateManager?.setSessionActive(input === true);
   });
 
+  ipcMain.handle('voice:start', async () => {
+    disposeVoice();
+    const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
+    const voice = new VoiceSession({
+      apiKey,
+      baseUrl: process.env.LUMEN_VOICE_WS_URL?.trim() || GEMINI_LIVE_WS_BASE,
+      onEvent: (event) => {
+        if (event.type === 'status' && event.state === 'closed') voiceSession = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('voice:event', event);
+        }
+      }
+    });
+    voiceSession = voice;
+    const result = await voice.start();
+    if (!result.ok) {
+      if (voiceSession === voice) voiceSession = null;
+      voice.stop();
+    }
+    return result;
+  });
+
+  ipcMain.handle('voice:stop', async () => {
+    disposeVoice();
+  });
+
+  ipcMain.on('voice:audio', (_event, input: unknown) => {
+    if (typeof input === 'string') voiceSession?.sendAudio(input);
+  });
+
+  ipcMain.on('voice:audio-end', () => {
+    voiceSession?.endAudio();
+  });
+
   ipcMain.on('renderer:ready', () => {
     updateManager?.markRendererReady();
   });
@@ -348,6 +391,16 @@ function registerIpc(): void {
 
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const isMainWindow =
+      mainWindow !== null && !mainWindow.isDestroyed() && webContents === mainWindow.webContents;
+    callback(isMainWindow && permission === 'media');
+  });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    if (permission !== 'media') return false;
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    return webContents === null || webContents === mainWindow.webContents;
+  });
   settingsStore = new SettingsStore();
   currentSettings = applyEnvOverrides(await settingsStore.load());
   updateManager = new UpdateManager({
@@ -403,6 +456,7 @@ app.on('before-quit', () => {
     autoUpdateTimer = null;
   }
   updateManager?.dispose();
+  disposeVoice();
   capture?.stop();
   overlay?.dispose();
   unregisterShortcuts();
