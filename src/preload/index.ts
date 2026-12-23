@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   ActionResult,
   CaptureFrame,
+  CustomProviderTestResult,
   DesktopObservation,
   DriverResult,
   LumenApi,
@@ -40,6 +41,10 @@ const api: LumenApi = {
     ipcRenderer.invoke('provider:opencode', { prompt, observation }) as Promise<Plan>,
   listOpenCodeModels: (apiKey: string) =>
     ipcRenderer.invoke('opencode:models', { apiKey }) as Promise<OpenCodeModel[]>,
+  planWithCustomProvider: (profile, prompt, observation) =>
+    ipcRenderer.invoke('provider:custom', { profile, prompt, observation }) as Promise<Plan>,
+  testCustomProvider: (profile) =>
+    ipcRenderer.invoke('custom:test', { profile }) as Promise<CustomProviderTestResult>,
   updateStatus: () => ipcRenderer.invoke('update:status') as Promise<UpdateState>,
   updateCheck: () => ipcRenderer.invoke('update:check') as Promise<UpdateState>,
   updateInstall: () => ipcRenderer.invoke('update:install') as Promise<UpdateState>,

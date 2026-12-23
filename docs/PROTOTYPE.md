@@ -13,6 +13,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Post-action verification: screen change, screen text, target text, and window title; failures stop the session.
 - [x] Pause for approval on send/delete in Drive mode; read-only and dry-run skip real input.
 - [x] Live text-only Gemini planner as the default provider and OpenCode Console as a selectable planner (default non-OpenAI `qwen3.8-omni-flash`, model refresh, clear errors); no OpenAI model or key.
+- [x] Custom AI provider profiles in Settings: add, edit, delete, and select local profiles with name, base URL, API key, model, OpenAI-style chat completions or Gemini-style generateContent format, optional headers, and an inline Test connection result; profiles and keys stay local and are never logged.
 - [x] Scripted provider retained for tests (`LUMEN_PROVIDER=scripted`): Show me, Type a note, Approval demo, Prompt-injection demo.
 - [x] Special Scratch field target: focus Lumen, type with `xdotool`, verify the DOM value.
 - [x] Clear session, approval, and error states; action log with target source and verification evidence.
@@ -55,7 +56,8 @@ Use a test account and a non-production machine. Keep password managers closed.
 10. Save settings, restart the app, and confirm provider/mode/driver settings reload.
 11. Switch the Provider to **Scripted test mode** and run the four scripted demos and the driver smoke test offline. Confirm no API key is needed.
 12. With no key configured, click **Plan & run** in Gemini or OpenCode mode and confirm the clear error state mentions the missing key; in OpenCode mode confirm **Refresh OpenCode models** shows the missing-key error inline.
-13. Open **Updates**, choose stable or beta in Settings and save, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
+13. In **Custom AI providers** in Settings, add a profile with a name, base URL, API key, model, request format, and optional headers; click **Test connection** and confirm the inline success or failure. Select **Use**, save settings, run a task, then edit and delete the profile and confirm the list updates. Confirm profiles and keys remain local and never appear in the action log.
+14. Open **Updates**, choose stable or beta in Settings and save, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
 
 ## Known limitations to carry into Plan 2
 

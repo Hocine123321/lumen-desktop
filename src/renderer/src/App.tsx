@@ -30,9 +30,14 @@ import {
   updateChannelLabel
 } from '../../shared/updates';
 import { DEFAULT_OPENCODE_MODEL } from '../../shared/opencode';
+import { headersToLines, parseHeaderLines } from '../../shared/customProviderHeaders';
 import type {
   ActionResult,
   CaptureFrame,
+  CustomProviderConnection,
+  CustomProviderFormat,
+  CustomProviderProfile,
+  CustomProviderTestResult,
   DesktopObservation,
   LogEntry,
   OpenCodeModel,
@@ -54,6 +59,40 @@ const SCENARIO_REQUESTS: Record<ScenarioId, string> = {
   approval: 'Send the prepared message — ask me before it leaves.',
   'prompt-injection': 'Review the suspicious on-screen instruction before sending anything.'
 };
+
+interface CustomProviderDraft {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  format: CustomProviderFormat;
+  headersText: string;
+}
+
+function draftFromCustomProfile(profile: CustomProviderProfile): CustomProviderDraft {
+  return {
+    id: profile.id,
+    name: profile.name,
+    baseUrl: profile.baseUrl,
+    apiKey: profile.apiKey,
+    model: profile.model,
+    format: profile.format,
+    headersText: headersToLines(profile.headers)
+  };
+}
+
+function emptyCustomProfileDraft(): CustomProviderDraft {
+  return {
+    id: '',
+    name: '',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    format: 'openai',
+    headersText: ''
+  };
+}
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -122,6 +161,12 @@ export default function App() {
   const [opencodeModelsLoading, setOpencodeModelsLoading] = useState(false);
   const [opencodeModelsMessage, setOpencodeModelsMessage] = useState('');
   const [opencodeModelsError, setOpencodeModelsError] = useState('');
+  const [customProviders, setCustomProviders] = useState<CustomProviderProfile[]>([]);
+  const [customProviderId, setCustomProviderId] = useState('');
+  const [customDraft, setCustomDraft] = useState<CustomProviderDraft | null>(null);
+  const [customFormError, setCustomFormError] = useState('');
+  const [customTestBusy, setCustomTestBusy] = useState(false);
+  const [customTestResult, setCustomTestResult] = useState<CustomProviderTestResult | null>(null);
   const [overlayEnabled, setOverlayEnabled] = useState(true);
   const [budgetMinutes, setBudgetMinutes] = useState(20);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -390,6 +435,20 @@ export default function App() {
       dispatch({ type: 'ERROR', message });
       return;
     }
+    const selectedCustomProfileForRun =
+      provider === 'custom'
+        ? customProviders.find((profile) => profile.id === customProviderId) ?? null
+        : null;
+    if (provider === 'custom' && !selectedCustomProfileForRun) {
+      const message =
+        customProviders.length > 0
+          ? 'Select a custom provider profile in Settings before planning.'
+          : 'Add a custom provider profile in Settings before planning.';
+      addLog('error', message);
+      dispatch({ type: 'START_LISTENING' });
+      dispatch({ type: 'ERROR', message });
+      return;
+    }
     runLock.current = true;
     setRunning(true);
     stoppedRef.current = false;
@@ -435,6 +494,16 @@ export default function App() {
       } else if (provider === 'opencode') {
         addLog('info', 'Planning with OpenCode Console (text-only)…');
         plan = await window.lumen.planWithOpenCode(promptText, observed);
+      } else if (provider === 'custom') {
+        if (!selectedCustomProfileForRun) {
+          throw new Error('Select a custom provider profile in Settings before planning.');
+        }
+        addLog('info', 'Planning with custom provider (text-only)…');
+        plan = await window.lumen.planWithCustomProvider(
+          selectedCustomProfileForRun,
+          promptText,
+          observed
+        );
       } else {
         addLog(
           'info',
@@ -593,6 +662,8 @@ export default function App() {
       geminiApiKey: apiKey,
       opencodeApiKey,
       opencodeModel,
+      customProviders,
+      customProviderId,
       updateChannel,
       autoUpdate
     };
@@ -603,6 +674,8 @@ export default function App() {
       setApiKey(saved.geminiApiKey);
       setOpencodeApiKey(saved.opencodeApiKey);
       setOpencodeModel(saved.opencodeModel);
+      setCustomProviders(saved.customProviders);
+      setCustomProviderId(saved.customProviderId);
       setOverlayEnabled(saved.overlayEnabled);
       setBudgetMinutes(saved.budgetMinutes);
       setUpdateChannel(saved.updateChannel);
@@ -637,6 +710,133 @@ export default function App() {
       addLog('error', `OpenCode models: ${message}`);
     } finally {
       setOpencodeModelsLoading(false);
+    }
+  };
+
+  const patchCustomDraft = (patch: Partial<CustomProviderDraft>): void => {
+    setCustomDraft((draft) => (draft ? { ...draft, ...patch } : draft));
+    setCustomFormError('');
+    setCustomTestResult(null);
+  };
+
+  const openCustomEditor = (profile: CustomProviderProfile | null): void => {
+    setCustomFormError('');
+    setCustomTestResult(null);
+    setCustomDraft(profile ? draftFromCustomProfile(profile) : emptyCustomProfileDraft());
+  };
+
+  const closeCustomEditor = (): void => {
+    setCustomDraft(null);
+    setCustomFormError('');
+    setCustomTestResult(null);
+  };
+
+  const saveCustomProfile = (): void => {
+    if (!customDraft) return;
+    setCustomTestResult(null);
+    const name = customDraft.name.trim();
+    if (!name) {
+      setCustomFormError('Enter a profile name.');
+      return;
+    }
+    const baseUrl = customDraft.baseUrl.trim();
+    if (!baseUrl) {
+      setCustomFormError('Enter a base URL.');
+      return;
+    }
+    try {
+      const parsedUrl = new URL(baseUrl);
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        setCustomFormError('Enter a valid http(s) base URL.');
+        return;
+      }
+    } catch {
+      setCustomFormError('Enter a valid http(s) base URL.');
+      return;
+    }
+    const model = customDraft.model.trim();
+    if (!model) {
+      setCustomFormError('Enter a model ID.');
+      return;
+    }
+    const parsedHeaders = parseHeaderLines(customDraft.headersText);
+    if (parsedHeaders.error) {
+      setCustomFormError(parsedHeaders.error);
+      return;
+    }
+    const profile: CustomProviderProfile = {
+      id: customDraft.id || newId(),
+      name,
+      baseUrl,
+      apiKey: customDraft.apiKey.trim(),
+      model,
+      format: customDraft.format,
+      headers: parsedHeaders.headers
+    };
+    const editing = Boolean(customDraft.id);
+    setCustomProviders((previous) =>
+      editing
+        ? previous.map((item) => (item.id === profile.id ? profile : item))
+        : [...previous, profile]
+    );
+    if (!customProviderId) setCustomProviderId(profile.id);
+    setCustomDraft(null);
+    setCustomFormError('');
+    setCustomTestResult(null);
+    addLog(
+      'info',
+      editing
+        ? 'Custom provider profile updated. Save settings to keep it.'
+        : 'Custom provider profile added. Save settings to keep it.'
+    );
+  };
+
+  const deleteCustomProfile = (id: string): void => {
+    const remaining = customProviders.filter((profile) => profile.id !== id);
+    setCustomProviders(remaining);
+    if (customProviderId === id) setCustomProviderId(remaining[0]?.id ?? '');
+    if (customDraft?.id === id) closeCustomEditor();
+    addLog('info', 'Custom provider profile deleted. Save settings to keep the change.');
+  };
+
+  const useCustomProfile = (profile: CustomProviderProfile): void => {
+    setCustomProviderId(profile.id);
+    setProvider('custom');
+    addLog('info', 'Custom provider profile selected.');
+  };
+
+  const testCustomConnection = async (): Promise<void> => {
+    if (!customDraft || customTestBusy) return;
+    setCustomTestResult(null);
+    const parsedHeaders = parseHeaderLines(customDraft.headersText);
+    if (parsedHeaders.error) {
+      setCustomFormError(parsedHeaders.error);
+      return;
+    }
+    setCustomFormError('');
+    const connection: CustomProviderConnection = {
+      baseUrl: customDraft.baseUrl.trim(),
+      apiKey: customDraft.apiKey.trim(),
+      model: customDraft.model.trim(),
+      format: customDraft.format,
+      headers: parsedHeaders.headers
+    };
+    setCustomTestBusy(true);
+    try {
+      const result = await window.lumen.testCustomProvider(connection);
+      setCustomTestResult(result);
+      addLog(
+        result.ok ? 'info' : 'error',
+        result.ok ? 'Custom provider connection test succeeded.' : 'Custom provider connection test failed.'
+      );
+    } catch (error) {
+      setCustomTestResult({
+        ok: false,
+        message: `Connection test failed: ${errorMessage(error)}`
+      });
+      addLog('error', 'Custom provider connection test failed.');
+    } finally {
+      setCustomTestBusy(false);
     }
   };
 
@@ -712,6 +912,8 @@ export default function App() {
         setApiKey(stored.geminiApiKey);
         setOpencodeApiKey(stored.opencodeApiKey);
         setOpencodeModel(stored.opencodeModel);
+        setCustomProviders(stored.customProviders);
+        setCustomProviderId(stored.customProviderId);
         setOverlayEnabled(stored.overlayEnabled);
         setBudgetMinutes(stored.budgetMinutes);
         setUpdateChannel(stored.updateChannel);
@@ -825,8 +1027,9 @@ export default function App() {
     running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
   const canRun =
     !controlsBusy && ['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status);
-  const missingRequest =
-    (provider === 'gemini' || provider === 'opencode') && !request.trim();
+  const selectedCustomProfile =
+    customProviders.find((profile) => profile.id === customProviderId) ?? null;
+  const missingRequest = provider !== 'scripted' && !request.trim();
   const budgetSeconds = budgetMinutes * 60;
   const budgetExceeded = elapsed >= budgetSeconds;
   const busyLabel = running
@@ -889,7 +1092,9 @@ export default function App() {
               ? 'Gemini planner'
               : provider === 'opencode'
                 ? 'OpenCode planner'
-                : 'Scripted tests'}
+                : provider === 'custom'
+                  ? 'Custom planner'
+                  : 'Scripted tests'}
           </span>
         </div>
       </header>
@@ -939,11 +1144,18 @@ export default function App() {
             <select
               data-testid="provider-select"
               value={provider}
-              onChange={(event) => setProvider(event.target.value as ProviderId)}
+              onChange={(event) => {
+                const next = event.target.value as ProviderId;
+                setProvider(next);
+                if (next === 'custom' && !customProviderId && customProviders.length > 0) {
+                  setCustomProviderId(customProviders[0].id);
+                }
+              }}
               disabled={controlsBusy}
             >
               <option value="gemini">Gemini 4 Neon (live text planner)</option>
               <option value="opencode">OpenCode Console (text planner)</option>
+              <option value="custom">Custom AI provider (profile)</option>
               <option value="scripted">Scripted test mode (offline)</option>
             </select>
             <small>
@@ -951,7 +1163,9 @@ export default function App() {
                 ? 'Sends the request and semantic observation to Gemini for a text-only plan. No OpenAI models.'
                 : provider === 'opencode'
                   ? `Sends the request and semantic observation to OpenCode Console chat completions with the saved OpenCode key and model. Default ${DEFAULT_OPENCODE_MODEL} (non-OpenAI).`
-                  : 'Deterministic plans for tests and demos; no network or API key required.'}
+                  : provider === 'custom'
+                    ? 'Sends the request and semantic observation to the selected custom provider profile. Profiles and keys stay local.'
+                    : 'Deterministic plans for tests and demos; no network or API key required.'}
             </small>
           </label>
 
@@ -1076,7 +1290,11 @@ export default function App() {
                 ? 'Lumen observes the visible desktop, asks Gemini for a semantic plan, then executes and verifies each step.'
                 : provider === 'opencode'
                   ? 'Lumen observes the visible desktop, asks OpenCode Console for a semantic plan, then executes and verifies each step.'
-                  : 'Scripted test mode uses deterministic plans for the request.'}
+                  : provider === 'custom'
+                    ? selectedCustomProfile
+                      ? 'Lumen observes the visible desktop, asks the selected custom provider for a semantic plan, then executes and verifies each step.'
+                      : 'Select or add a custom provider profile in Settings to plan with a custom provider.'
+                    : 'Scripted test mode uses deterministic plans for the request.'}
             </small>
             {provider === 'gemini' && !apiKey ? (
               <small>
@@ -1088,6 +1306,9 @@ export default function App() {
                 OpenCode uses the key saved in Settings (or an OPENCODE_API_KEY environment
                 variable).
               </small>
+            ) : null}
+            {provider === 'custom' && !selectedCustomProfile ? (
+              <small>Select or add a custom provider profile in Settings.</small>
             ) : null}
             {missingRequest ? <small>Enter a request to enable Plan &amp; run.</small> : null}
           </label>
@@ -1567,6 +1788,222 @@ export default function App() {
                 </small>
               ) : null}
             </>
+          ) : null}
+
+          <div className="divider" />
+
+          <div className="panel-heading">
+            <span>Custom AI providers</span>
+            <span className="eyebrow">local profiles</span>
+          </div>
+          <small className="muted">
+            Add OpenAI-style chat-completions or Gemini-style generateContent endpoints. Profiles
+            and keys stay in the local settings file and are never logged. Click Save settings to
+            persist profile changes.
+          </small>
+          {customProviders.length === 0 ? (
+            <div className="meta-line" data-testid="custom-provider-empty">
+              No custom provider profiles yet.
+            </div>
+          ) : (
+            <div className="stack" data-testid="custom-provider-list">
+              {customProviders.map((profile) => {
+                const active = profile.id === customProviderId;
+                const inUse = active && provider === 'custom';
+                return (
+                  <div
+                    className="update-card"
+                    key={profile.id}
+                    data-testid="custom-provider-row"
+                    data-profile-id={profile.id}
+                  >
+                    <div className="update-head">
+                      <strong>{profile.name}</strong>
+                      {inUse ? (
+                        <span className="badge">in use</span>
+                      ) : active ? (
+                        <span className="badge">selected</span>
+                      ) : null}
+                    </div>
+                    <div className="meta-line">
+                      {profile.format === 'openai'
+                        ? 'OpenAI-style chat completions'
+                        : 'Gemini-style generateContent'}
+                      {' · '}
+                      {profile.model}
+                    </div>
+                    <div className="row wrap">
+                      <button
+                        className="button"
+                        data-testid="custom-provider-use"
+                        onClick={() => useCustomProfile(profile)}
+                        disabled={controlsBusy || inUse}
+                      >
+                        {inUse ? 'Selected' : 'Use'}
+                      </button>
+                      <button
+                        className="button"
+                        data-testid="custom-provider-edit"
+                        onClick={() => openCustomEditor(profile)}
+                        disabled={controlsBusy || customTestBusy}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        className="button"
+                        data-testid="custom-provider-delete"
+                        onClick={() => deleteCustomProfile(profile.id)}
+                        disabled={controlsBusy || customTestBusy}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <button
+            className="button"
+            data-testid="custom-provider-add"
+            onClick={() => openCustomEditor(null)}
+            disabled={controlsBusy || customTestBusy}
+          >
+            Add custom provider
+          </button>
+          {customDraft ? (
+            <div className="update-card" data-testid="custom-provider-editor">
+              <div className="update-head">
+                <strong>{customDraft.id ? 'Edit custom provider' : 'New custom provider'}</strong>
+                <span className="muted">stored locally</span>
+              </div>
+              <label className="field">
+                <span>Profile name</span>
+                <input
+                  type="text"
+                  data-testid="custom-provider-name"
+                  value={customDraft.name}
+                  onChange={(event) => patchCustomDraft({ name: event.target.value })}
+                  placeholder="My planner"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="field">
+                <span>Base URL</span>
+                <input
+                  type="text"
+                  data-testid="custom-provider-base-url"
+                  value={customDraft.baseUrl}
+                  onChange={(event) => patchCustomDraft({ baseUrl: event.target.value })}
+                  placeholder={
+                    customDraft.format === 'openai'
+                      ? 'https://api.example.com/v1'
+                      : 'https://generativelanguage.googleapis.com/v1beta'
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <small>
+                  {customDraft.format === 'openai'
+                    ? 'Lumen posts to <base URL>/chat/completions.'
+                    : 'Lumen posts to <base URL>/models/<model>:generateContent.'}
+                </small>
+              </label>
+              <label className="field">
+                <span>API key</span>
+                <input
+                  type="password"
+                  data-testid="custom-provider-api-key"
+                  value={customDraft.apiKey}
+                  onChange={(event) => patchCustomDraft({ apiKey: event.target.value })}
+                  placeholder="Optional for keyless local endpoints"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <small>Stored locally with the profile. Never logged.</small>
+              </label>
+              <label className="field">
+                <span>Model ID</span>
+                <input
+                  type="text"
+                  data-testid="custom-provider-model"
+                  value={customDraft.model}
+                  onChange={(event) => patchCustomDraft({ model: event.target.value })}
+                  placeholder="model-name"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="field">
+                <span>Request format</span>
+                <select
+                  data-testid="custom-provider-format"
+                  value={customDraft.format}
+                  onChange={(event) =>
+                    patchCustomDraft({ format: event.target.value as CustomProviderFormat })
+                  }
+                >
+                  <option value="openai">OpenAI-style chat completions</option>
+                  <option value="gemini">Gemini-style generateContent</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Optional headers (one per line)</span>
+                <textarea
+                  data-testid="custom-provider-headers"
+                  value={customDraft.headersText}
+                  onChange={(event) => patchCustomDraft({ headersText: event.target.value })}
+                  rows={3}
+                  placeholder={'Header-Name: value\nX-Custom: example'}
+                  spellCheck={false}
+                />
+                <small>
+                  Written as name: value. Header names and values stay local and are never logged.
+                </small>
+              </label>
+              {customFormError ? (
+                <div className="danger" data-testid="custom-provider-form-error">
+                  {customFormError}
+                </div>
+              ) : null}
+              {customTestResult ? (
+                <div
+                  className={`step-result ${
+                    customTestResult.ok ? 'step-result-ok' : 'step-result-bad'
+                  }`}
+                  data-testid="custom-provider-test-result"
+                >
+                  {customTestResult.message}
+                </div>
+              ) : null}
+              <div className="row wrap">
+                <button
+                  className="button primary"
+                  data-testid="custom-provider-save"
+                  onClick={() => saveCustomProfile()}
+                  disabled={controlsBusy || customTestBusy}
+                >
+                  Save profile
+                </button>
+                <button
+                  className="button"
+                  data-testid="custom-provider-test"
+                  onClick={() => void testCustomConnection()}
+                  disabled={controlsBusy || customTestBusy}
+                >
+                  {customTestBusy ? 'Testing connection…' : 'Test connection'}
+                </button>
+                <button
+                  className="button"
+                  data-testid="custom-provider-cancel"
+                  onClick={() => closeCustomEditor()}
+                  disabled={customTestBusy}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
           ) : null}
 
           <div className="safety-note">

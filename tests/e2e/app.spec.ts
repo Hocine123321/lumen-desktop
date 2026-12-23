@@ -1,10 +1,83 @@
 import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 
 let app: ElectronApplication;
 let page: Page;
+
+interface MockProviderRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}
+
+async function startMockProvider(): Promise<{
+  baseUrl: string;
+  requests: MockProviderRequest[];
+  close: () => Promise<void>;
+}> {
+  const requests: MockProviderRequest[] = [];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk: Buffer | string) => {
+      raw += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    });
+    request.on('end', () => {
+      requests.push({
+        method: request.method ?? '',
+        url: request.url ?? '',
+        headers: request.headers,
+        body: raw
+      });
+      response.statusCode = 200;
+      response.setHeader('Content-Type', 'application/json');
+      response.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title: 'Click OK',
+                  summary: 'Click the OK button and verify the screen changed.',
+                  warnings: [],
+                  steps: [
+                    {
+                      kind: 'click',
+                      label: 'Click OK',
+                      target: { role: 'button', label: 'OK', exact: true },
+                      requiresApproval: false,
+                      risk: 'low',
+                      verification: { kind: 'changed', timeoutMs: 1500 }
+                    }
+                  ]
+                })
+              }
+            }
+          ]
+        })
+      );
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+        server.closeAllConnections();
+      })
+  };
+}
 
 test.describe.serial('Lumen session with the scripted fixture', () => {
   test.beforeAll(async () => {
@@ -144,5 +217,86 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     await expect(page.getByTestId('action-log')).toContainText(
       'OpenCode API key is required for the live provider.'
     );
+  });
+
+  test('adds, tests, selects, edits, and deletes a custom provider profile', async () => {
+    const mock = await startMockProvider();
+    try {
+      await page.getByTestId('custom-provider-add').click();
+      await page.getByTestId('custom-provider-name').fill('Local test planner');
+      await page.getByTestId('custom-provider-base-url').fill('not a url');
+      await page.getByTestId('custom-provider-model').fill('local-model');
+      await page.getByTestId('custom-provider-test').click();
+      await expect(page.getByTestId('custom-provider-test-result')).toContainText(
+        'Enter a valid http(s) base URL for the custom provider.'
+      );
+      expect(mock.requests).toHaveLength(0);
+
+      await page.getByTestId('custom-provider-base-url').fill(mock.baseUrl);
+      await page.getByTestId('custom-provider-api-key').fill('custom-secret-key');
+      await page.getByTestId('custom-provider-format').selectOption('openai');
+      await page.getByTestId('custom-provider-headers').fill('X-Test: local-header');
+      await page.getByTestId('custom-provider-test').click();
+      await expect(page.getByTestId('custom-provider-test-result')).toContainText(
+        'Connection succeeded'
+      );
+      expect(mock.requests).toHaveLength(1);
+      expect(mock.requests[0].url).toBe('/v1/chat/completions');
+      expect(mock.requests[0].headers.authorization).toBe('Bearer custom-secret-key');
+      expect(mock.requests[0].headers['x-test']).toBe('local-header');
+      const testBody = JSON.parse(mock.requests[0].body) as {
+        model: string;
+        messages: Array<{ role: string; content: string }>;
+      };
+      expect(testBody.model).toBe('local-model');
+      expect(testBody.messages[0].content).toBe('Reply with OK.');
+
+      await page.getByTestId('custom-provider-save').click();
+      await expect(page.getByTestId('custom-provider-row')).toContainText('Local test planner');
+      await page.getByTestId('custom-provider-row').getByTestId('custom-provider-use').click();
+      await expect(page.getByTestId('provider-select')).toHaveValue('custom');
+      await page.getByTestId('save-settings').click();
+      await expect(page.getByTestId('action-log')).toContainText('Settings saved.');
+      await expect(page.getByTestId('provider-select')).toHaveValue('scripted');
+      await page.getByTestId('provider-select').selectOption('custom');
+
+      await page.getByTestId('request-input').fill('Click OK');
+      await page.getByTestId('plan-run').click();
+      await expect(page.getByTestId('action-log')).toContainText(
+        'Planning with custom provider (text-only)'
+      );
+      await expect(page.getByTestId('action-log')).toContainText('Plan: Click OK');
+      await expect(page.getByTestId('action-log')).toContainText('fixture: would click on "OK"');
+      await expect(page.getByTestId('status')).toHaveText('done');
+      expect(mock.requests).toHaveLength(2);
+      expect(mock.requests[1].url).toBe('/v1/chat/completions');
+      const planBody = JSON.parse(mock.requests[1].body) as {
+        model: string;
+        messages: Array<{ role: string; content: string }>;
+      };
+      expect(planBody.model).toBe('local-model');
+      expect(planBody.messages[0].content).toContain('User request: Click OK.');
+      expect(planBody.messages[0].content).toContain('Fixture observation for tests');
+
+      const row = page
+        .getByTestId('custom-provider-row')
+        .filter({ hasText: 'Local test planner' });
+      await row.getByTestId('custom-provider-edit').click();
+      await page.getByTestId('custom-provider-name').fill('Edited planner');
+      await page.getByTestId('custom-provider-save').click();
+      await expect(
+        page.getByTestId('custom-provider-row').filter({ hasText: 'Edited planner' })
+      ).toBeVisible();
+
+      await page
+        .getByTestId('custom-provider-row')
+        .filter({ hasText: 'Edited planner' })
+        .getByTestId('custom-provider-delete')
+        .click();
+      await expect(page.getByTestId('custom-provider-empty')).toBeVisible();
+      await expect(page.getByTestId('custom-provider-row')).toHaveCount(0);
+    } finally {
+      await mock.close();
+    }
   });
 });

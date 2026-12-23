@@ -88,8 +88,25 @@ export const overlayStateSchema = z.object({
   label: z.string().max(200).optional()
 });
 
+export const customProviderFormatSchema = z.enum(['openai', 'gemini']);
+
+export const customProviderConnectionSchema = z.object({
+  baseUrl: z.string().max(500),
+  apiKey: z.string().max(500).optional().default(''),
+  model: z.string().max(160),
+  format: customProviderFormatSchema,
+  headers: z.record(z.string(), z.string()).optional().default({})
+});
+
+export const customProviderProfileSchema = customProviderConnectionSchema.extend({
+  id: z.string().min(1).max(80),
+  name: z.string().min(1).max(120),
+  baseUrl: z.string().min(1).max(500),
+  model: z.string().min(1).max(160)
+});
+
 export const settingsSchema = z.object({
-  provider: z.enum(['scripted', 'gemini', 'opencode']),
+  provider: z.enum(['scripted', 'gemini', 'opencode', 'custom']),
   mode: z.enum(['read-only', 'dry-run', 'drive']),
   driver: z.enum(['auto', 'xdotool', 'fixture']),
   overlayEnabled: z.boolean(),
@@ -97,6 +114,8 @@ export const settingsSchema = z.object({
   geminiApiKey: z.string().max(500),
   opencodeApiKey: z.string().max(500).optional().default(''),
   opencodeModel: z.string().max(120).optional().default(DEFAULT_OPENCODE_MODEL),
+  customProviders: z.array(customProviderProfileSchema).max(50).optional().default([]),
+  customProviderId: z.string().max(80).optional().default(''),
   updateChannel: z.enum(['stable', 'beta']).optional().default('stable'),
   autoUpdate: z.boolean().optional().default(true)
 });

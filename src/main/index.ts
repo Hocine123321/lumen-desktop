@@ -10,6 +10,8 @@ import { FixtureDriver } from './driver/fixture';
 import type { ComputerDriver } from './driver/types';
 import {
   desktopObservationSchema,
+  customProviderConnectionSchema,
+  customProviderProfileSchema,
   overlayStateSchema,
   planStepSchema,
   semanticTargetSchema,
@@ -18,6 +20,7 @@ import {
 import type { DesktopObservation, Settings } from '../shared/types';
 import { requestGeminiPlan } from '../shared/geminiProvider';
 import { listOpenCodeModels, requestOpenCodePlan } from '../shared/opencodeProvider';
+import { requestCustomProviderPlan, testCustomProvider } from '../shared/customProvider';
 import { DEFAULT_UPDATE_FEED_BASE } from '../shared/updates';
 import { ActionExecutor } from './actions';
 import { closeAccessibility } from './accessibility';
@@ -65,7 +68,12 @@ function isFixtureCapture(): boolean {
 
 function applyEnvOverrides(settings: Settings): Settings {
   const provider = process.env.LUMEN_PROVIDER;
-  if (provider === 'scripted' || provider === 'gemini' || provider === 'opencode') {
+  if (
+    provider === 'scripted' ||
+    provider === 'gemini' ||
+    provider === 'opencode' ||
+    provider === 'custom'
+  ) {
     return { ...settings, provider };
   }
   return settings;
@@ -284,6 +292,24 @@ function registerIpc(): void {
     const apiKey =
       supplied || currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
     return listOpenCodeModels({ apiKey });
+  });
+
+  ipcMain.handle('provider:custom', async (_event, input: unknown) => {
+    const record = (input ?? {}) as {
+      profile?: unknown;
+      prompt?: unknown;
+      observation?: unknown;
+    };
+    const profile = customProviderProfileSchema.parse(record.profile);
+    const prompt = typeof record.prompt === 'string' ? record.prompt : '';
+    const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
+    return requestCustomProviderPlan({ profile, prompt, observation });
+  });
+
+  ipcMain.handle('custom:test', async (_event, input: unknown) => {
+    const record = (input ?? {}) as { profile?: unknown };
+    const profile = customProviderConnectionSchema.parse(record.profile);
+    return testCustomProvider({ profile });
   });
 
   ipcMain.handle('update:status', async () => {

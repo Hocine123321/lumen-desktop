@@ -1,4 +1,5 @@
-export type ProviderId = 'scripted' | 'gemini' | 'opencode';
+export type ProviderId = 'scripted' | 'gemini' | 'opencode' | 'custom';
+export type CustomProviderFormat = 'openai' | 'gemini';
 export type SessionMode = 'read-only' | 'dry-run' | 'drive';
 export type SessionStatus =
   | 'idle'
@@ -214,6 +215,24 @@ export interface OpenCodeModel {
   ownedBy?: string;
 }
 
+export interface CustomProviderConnection {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  format: CustomProviderFormat;
+  headers?: Record<string, string>;
+}
+
+export interface CustomProviderProfile extends CustomProviderConnection {
+  id: string;
+  name: string;
+}
+
+export interface CustomProviderTestResult {
+  ok: boolean;
+  message: string;
+}
+
 export interface Settings {
   provider: ProviderId;
   mode: SessionMode;
@@ -223,6 +242,8 @@ export interface Settings {
   geminiApiKey: string;
   opencodeApiKey: string;
   opencodeModel: string;
+  customProviders: CustomProviderProfile[];
+  customProviderId: string;
   updateChannel: UpdateChannel;
   autoUpdate: boolean;
 }
@@ -297,6 +318,12 @@ export interface LumenApi {
   planWithGemini(prompt: string, observation: DesktopObservation): Promise<Plan>;
   planWithOpenCode(prompt: string, observation: DesktopObservation): Promise<Plan>;
   listOpenCodeModels(apiKey: string): Promise<OpenCodeModel[]>;
+  planWithCustomProvider(
+    profile: CustomProviderProfile,
+    prompt: string,
+    observation: DesktopObservation
+  ): Promise<Plan>;
+  testCustomProvider(profile: CustomProviderConnection): Promise<CustomProviderTestResult>;
   updateStatus(): Promise<UpdateState>;
   updateCheck(): Promise<UpdateState>;
   updateInstall(): Promise<UpdateState>;

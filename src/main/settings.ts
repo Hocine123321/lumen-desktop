@@ -15,6 +15,8 @@ export function defaultSettings(): Settings {
     geminiApiKey: '',
     opencodeApiKey: '',
     opencodeModel: DEFAULT_OPENCODE_MODEL,
+    customProviders: [],
+    customProviderId: '',
     updateChannel: 'stable',
     autoUpdate: true
   };
