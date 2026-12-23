@@ -145,4 +145,4 @@ Settings include `updateChannel` (`stable`/`beta`) and `autoUpdate`. Auto-update
 - The Electron app is not debsig-signed; signatures are detached Ed25519 files/manifests plus GitHub attestations.
 - No delta updates, no staged rollout by percentage of _users_ beyond the deterministic install bucket, and no server-side telemetry.
 - `latest-linux.yml` is still published by electron-builder, but Lumen uses its own signed channel manifests.
-- Branch-triggered release path has run for `v0.1.0`; the per-commit automatic version bump, direct `v*` tag push, and beta pre-release paths have not yet been exercised separately.
+- The per-commit automatic version bump and release path is exercised; the manual `v*` tag push and beta pre-release paths have not yet been exercised separately.
