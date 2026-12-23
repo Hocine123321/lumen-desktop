@@ -2,6 +2,7 @@ import net from 'node:net';
 import type { DesktopWindow } from '../shared/types';
 import { parseSwayWindows, type WaylandWindowInfo } from '../shared/wayland';
 
+const SWAY_IPC_RUN_COMMAND = 0;
 const SWAY_IPC_GET_TREE = 4;
 const SWAY_IPC_MAGIC = Buffer.from('i3-ipc', 'ascii');
 const SWAY_TIMEOUT_MS = 900;
@@ -14,7 +15,7 @@ export function swaySocketPath(): string | null {
   return socketPath ? socketPath : null;
 }
 
-function swayRequest(type: number): Promise<unknown> {
+function swayRequest(type: number, payload = ''): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const socketPath = swaySocketPath();
     if (!socketPath) {
@@ -36,11 +37,12 @@ function swayRequest(type: number): Promise<unknown> {
       finish(() => reject(new Error('sway IPC timed out.')));
     }, SWAY_TIMEOUT_MS);
     socket.on('connect', () => {
+      const payloadBuffer = Buffer.from(payload, 'utf8');
       const header = Buffer.alloc(14);
       SWAY_IPC_MAGIC.copy(header, 0);
-      header.writeUInt32LE(0, 6);
+      header.writeUInt32LE(payloadBuffer.length, 6);
       header.writeUInt32LE(type, 10);
-      socket.write(header);
+      socket.write(Buffer.concat([header, payloadBuffer]));
     });
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -109,4 +111,22 @@ export async function getSwayWindowByPid(
     if (titled) return titled;
   }
   return own.find((window) => window.focused) ?? own[0];
+}
+
+/**
+ * Run a sway command over IPC. Returns false when sway is unavailable, the
+ * command failed, or (for criteria commands) nothing matched.
+ */
+export async function runSwayCommand(command: string): Promise<boolean> {
+  if (!swaySocketPath()) return false;
+  try {
+    const reply = await swayRequest(SWAY_IPC_RUN_COMMAND, command);
+    cache = null;
+    if (!Array.isArray(reply) || reply.length === 0) return false;
+    return reply.every(
+      (entry) => Boolean(entry) && (entry as { success?: boolean }).success !== false
+    );
+  } catch {
+    return false;
+  }
 }

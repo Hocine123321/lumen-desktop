@@ -1,10 +1,20 @@
 import { BrowserWindow, screen } from 'electron';
-import type { OverlayState } from '../shared/types';
+import type { OverlayState, Rect } from '../shared/types';
+import { detectPlatformSession } from './platform';
+import { runSwayCommand, swaySocketPath } from './sway';
+
+const OVERLAY_TITLE = 'Lumen Overlay';
+const SWAY_OVERLAY_CRITERIA = `[title="^${OVERLAY_TITLE}$"]`;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 const OVERLAY_HTML = `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
+<title>Lumen Overlay</title>
 <style>
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
   #pill {
@@ -64,8 +74,34 @@ export class OverlayController {
 
   constructor(private readonly preloadPath: string) {}
 
+  private swayActive(): boolean {
+    return detectPlatformSession() === 'wayland' && Boolean(swaySocketPath());
+  }
+
+  /**
+   * Wayland clients cannot place their own windows, so on sway the overlay is
+   * floated and moved onto the display through sway's IPC.
+   */
+  private async applySwayGeometry(bounds: Rect): Promise<void> {
+    if (!this.swayActive()) return;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const placed = await runSwayCommand(
+        `${SWAY_OVERLAY_CRITERIA} floating enable, border none, move position ${bounds.x} ${bounds.y}, resize set ${bounds.width} ${bounds.height}`
+      );
+      if (placed) return;
+      await delay(60);
+    }
+  }
+
   private async ensureWindow(): Promise<BrowserWindow> {
     if (this.win && !this.win.isDestroyed()) return this.win;
+    if (this.swayActive()) {
+      // Float the overlay from the moment it maps so it does not briefly join
+      // the tiled layout and resize the user's windows.
+      await runSwayCommand(
+        `for_window ${SWAY_OVERLAY_CRITERIA} floating enable, border none`
+      ).catch(() => false);
+    }
     const bounds = screen.getPrimaryDisplay().bounds;
     const win = new BrowserWindow({
       x: bounds.x,
@@ -73,6 +109,7 @@ export class OverlayController {
       width: bounds.width,
       height: bounds.height,
       frame: false,
+      title: OVERLAY_TITLE,
       transparent: true,
       backgroundColor: '#00000000',
       alwaysOnTop: true,
@@ -128,6 +165,7 @@ export class OverlayController {
     await win.webContents.executeJavaScript(`window.renderOverlay(${payload})`);
     if (state.visible) {
       win.showInactive();
+      await this.applySwayGeometry(bounds);
     } else {
       win.hide();
     }

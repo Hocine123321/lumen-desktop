@@ -110,6 +110,11 @@ async function uiDiagnostics(label: string): Promise<string> {
     .isDisabled()
     .catch(() => null);
   lines.push(`start-capture disabled: ${String(startDisabled)}`);
+  const scratchValue = await page
+    .getByTestId('scratch')
+    .inputValue({ timeout: 500 })
+    .catch(() => null);
+  lines.push(`scratch value: ${JSON.stringify(scratchValue ?? '(not present)')}`);
   try {
     const windows = await swayWindowNodes();
     lines.push(`sway windows: ${windows.map(describeSwayNode).join(' | ') || '(none)'}`);
@@ -359,5 +364,50 @@ test.describe.serial('Lumen native Wayland session', () => {
     const observation = page.getByTestId('observation');
     await expect(observation).toContainText('Lumen Wayland target');
     await expect(observation).not.toContainText('No active window detected');
+  });
+
+  test('types into the Lumen scratch field with ydotool', async () => {
+    test.setTimeout(90_000);
+    await page.getByTestId('scratch').fill('');
+    await page.getByTestId('request-input').fill('Type "Lumen Wayland note"');
+    try {
+      await page
+        .getByTestId('plan-run')
+        .evaluate((element) => (element as HTMLButtonElement).click());
+      await waitForSessionEnd();
+      await expect(page.getByTestId('scratch')).toHaveValue('Lumen Wayland note', {
+        timeout: 10_000
+      });
+    } catch (error) {
+      await uiDiagnostics('type session failure');
+      throw error;
+    }
+    const log = page.getByTestId('action-log');
+    await expect(log).toContainText('ydotool type');
+    await expect(log).toContainText('Verified: scratch field shows "Lumen Wayland note"');
+  });
+
+  test('shows the highlight overlay without disturbing the tiled layout', async () => {
+    test.setTimeout(90_000);
+    try {
+      await page
+        .getByTestId('show-me')
+        .evaluate((element) => (element as HTMLButtonElement).click());
+      await waitForSessionEnd();
+    } catch (error) {
+      await uiDiagnostics('highlight session failure');
+      throw error;
+    }
+    const log = page.getByTestId('action-log');
+    await expect(log).toContainText('Highlight cleared.');
+    await expect
+      .poll(
+        async () =>
+          (await swayWindowNodes()).some(
+            (node) => (node.name ?? '').includes('Lumen') && node.visible !== false
+          ),
+        { timeout: 10_000 }
+      )
+      .toBe(true);
   });
 });

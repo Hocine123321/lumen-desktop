@@ -45,7 +45,7 @@ import { UpdateManager } from './updateManager';
 import { GEMINI_LIVE_WS_BASE, VoiceSession } from './voice';
 import { LiveCaptureService, type CaptureAccess } from './liveCapture';
 import { detectPlatformSession } from './platform';
-import { getSwayWindowByPid, swaySocketPath } from './sway';
+import { getSwayWindowByPid, runSwayCommand, swaySocketPath } from './sway';
 
 const nativeWayland =
   process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY);
@@ -309,6 +309,14 @@ function sendSessionCommand(command: 'toggle' | 'stop'): void {
 async function focusScratch(): Promise<void> {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.show();
+  if (detectPlatformSession() === 'wayland' && swaySocketPath()) {
+    // Wayland compositors may ignore client-side focus requests; ask sway to
+    // focus Lumen directly so ydotool keystrokes reach the scratch field.
+    const own = await getSwayWindowByPid(process.pid, mainWindow.getTitle()).catch(() => null);
+    if (own) {
+      await runSwayCommand(`[con_id=${own.id}] focus`).catch(() => false);
+    }
+  }
   mainWindow.focus();
   mainWindow.webContents.focus();
   mainWindow.webContents.send('focus-scratch');
