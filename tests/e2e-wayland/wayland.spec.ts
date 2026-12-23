@@ -6,7 +6,7 @@ import {
   type Page
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -20,20 +20,21 @@ const children: ChildProcess[] = [];
 let electronOutput = '';
 
 function appendOutput(chunk: unknown): void {
-  electronOutput = `${electronOutput}${String(chunk)}`.slice(-6000);
+  electronOutput = `${electronOutput}${String(chunk)}`.slice(-2500);
 }
 
-async function captureDiagnostics(): Promise<string> {
+async function uiDiagnostics(label: string): Promise<string> {
   const ids = [
+    'status',
+    'error',
+    'observation',
+    'action-log',
     'capture-mode',
     'capture-status',
     'perception-status',
-    'perception-notice',
-    'action-log',
-    'observation',
-    'error'
+    'perception-notice'
   ];
-  const lines: string[] = [];
+  const lines: string[] = [label];
   for (const id of ids) {
     const text = await page
       .getByTestId(id)
@@ -50,7 +51,14 @@ async function captureDiagnostics(): Promise<string> {
   if (electronOutput.trim()) {
     lines.push('Electron output:', electronOutput.trim());
   }
-  return lines.join('\n');
+  const text = lines.join('\n');
+  try {
+    mkdirSync('test-results-wayland', { recursive: true });
+    writeFileSync('test-results-wayland/live-diagnostics.txt', `${text}\n`);
+  } catch {
+    // Diagnostics are best-effort.
+  }
+  return text;
 }
 
 function wait(ms: number): Promise<void> {
@@ -104,15 +112,18 @@ async function expectExit(
 }
 
 async function waitForSessionEnd(): Promise<void> {
-  await expect(page.getByTestId('status')).toHaveText(/done|error/, { timeout: 45_000 });
+  try {
+    await expect(page.getByTestId('status')).toHaveText(/done|error/, { timeout: 45_000 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${message}\n--- Wayland UI state ---\n${await uiDiagnostics('session wait timeout')}`
+    );
+  }
   const status = (await page.getByTestId('status').textContent())?.trim();
   if (status === 'done') return;
-  const error = (await page.getByTestId('error').textContent().catch(() => '')) ?? '';
-  const observation =
-    (await page.getByTestId('observation').textContent().catch(() => '')) ?? '';
-  const log = (await page.getByTestId('action-log').textContent().catch(() => '')) ?? '';
   throw new Error(
-    `Wayland session ended with "${status ?? 'unknown'}": ${error}\nObservation: ${observation}\nLog: ${log}`
+    `Wayland session ended with "${status ?? 'unknown'}"\n${await uiDiagnostics('session ended with error')}`
   );
 }
 
@@ -201,7 +212,7 @@ test.describe.serial('Lumen native Wayland session', () => {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `${message}\n--- Live capture diagnostics ---\n${await captureDiagnostics()}`
+        `${message}\n--- Live capture diagnostics ---\n${await uiDiagnostics('capture startup')}`
       );
     }
     await expect(page.getByTestId('capture-preview')).toBeVisible();
@@ -218,9 +229,16 @@ test.describe.serial('Lumen native Wayland session', () => {
     await focusTargetWindow('Lumen Wayland target');
     await wait(400);
     await page.getByTestId('request-input').fill('Click OK', { force: true });
-    await page.getByTestId('plan-run').evaluate((element) => (element as HTMLButtonElement).click());
-    await waitForSessionEnd();
-    await expectExit(exit, 0, 10_000);
+    try {
+      await page
+        .getByTestId('plan-run')
+        .evaluate((element) => (element as HTMLButtonElement).click());
+      await waitForSessionEnd();
+      await expectExit(exit, 0, 10_000);
+    } catch (error) {
+      await uiDiagnostics('click session failure');
+      throw error;
+    }
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('ydotool click on "OK"');
     await expect(page.getByTestId('observation')).toContainText('Lumen Wayland target');

@@ -33,7 +33,14 @@ dump_logs() {
   for name in $logs; do
     if [ -s "$work/$name.log" ]; then
       echo "::group::$name.log"
-      tail -n 120 "$work/$name.log"
+      case "$name" in
+        sway)
+          grep -iE 'error|warn|fail|exit|new xdg_shell toplevel' "$work/$name.log" | tail -n 20 || true
+          ;;
+        *)
+          tail -n 20 "$work/$name.log"
+          ;;
+      esac
       echo "::endgroup::"
     fi
   done
@@ -183,5 +190,10 @@ status=0
 pnpm test:e2e:wayland || status=$?
 if [ "$status" -ne 0 ]; then
   dump_logs
+  if [ -f test-results-wayland/live-diagnostics.txt ]; then
+    echo "::group::live-diagnostics"
+    cat test-results-wayland/live-diagnostics.txt
+    echo "::endgroup::"
+  fi
 fi
 exit "$status"
