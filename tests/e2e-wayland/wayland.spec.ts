@@ -18,9 +18,53 @@ let page: Page;
 let atspiScript = '';
 const children: ChildProcess[] = [];
 let electronOutput = '';
+let targetChild: ChildProcess | null = null;
+let targetOutput = '';
 
 function appendOutput(chunk: unknown): void {
   electronOutput = `${electronOutput}${String(chunk)}`.slice(-2500);
+}
+
+function appendTargetOutput(chunk: unknown): void {
+  targetOutput = `${targetOutput}${String(chunk)}`.slice(-2000);
+}
+
+interface SwayNode {
+  type?: string;
+  name?: string | null;
+  app_id?: string | null;
+  visible?: boolean;
+  focused?: boolean;
+  rect?: { x: number; y: number; width: number; height: number };
+  nodes?: SwayNode[];
+  floating_nodes?: SwayNode[];
+}
+
+function collectSwayNodes(nodes: SwayNode[] | undefined, out: SwayNode[]): SwayNode[] {
+  if (!Array.isArray(nodes)) return out;
+  for (const node of nodes) {
+    out.push(node);
+    collectSwayNodes(node.nodes, out);
+    collectSwayNodes(node.floating_nodes, out);
+  }
+  return out;
+}
+
+async function swayWindowNodes(): Promise<SwayNode[]> {
+  const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_tree'], { timeout: 3000 });
+  const tree = JSON.parse(stdout) as SwayNode;
+  return collectSwayNodes([tree], []).filter(
+    (node) => node.type === 'con' && Boolean(node.name)
+  );
+}
+
+function describeSwayNode(node: SwayNode): string {
+  const rect = node.rect
+    ? `${node.rect.x},${node.rect.y} ${node.rect.width}x${node.rect.height}`
+    : 'no-rect';
+  return `${node.name ?? '(unnamed)'} [${node.app_id ?? 'no-app-id'}] ${rect} ${
+    node.visible === false ? 'hidden' : 'visible'
+  }${node.focused ? ' focused' : ''}`;
 }
 
 async function uiDiagnostics(label: string): Promise<string> {
@@ -48,6 +92,33 @@ async function uiDiagnostics(label: string): Promise<string> {
     .isDisabled()
     .catch(() => null);
   lines.push(`start-capture disabled: ${String(startDisabled)}`);
+  try {
+    const { stdout } = await execFileAsync(
+      'gsettings',
+      ['get', 'org.gnome.desktop.interface', 'toolkit-accessibility'],
+      { timeout: 2000 }
+    );
+    lines.push(`toolkit-accessibility: ${stdout.trim()}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`toolkit-accessibility: unavailable (${message})`);
+  }
+  try {
+    const windows = await swayWindowNodes();
+    lines.push(
+      `sway windows: ${windows.map(describeSwayNode).join(' | ') || '(none)'}`
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`sway windows: unavailable (${message})`);
+  }
+  if (targetChild) {
+    const exit = targetChild.exitCode ?? targetChild.signalCode ?? 'running';
+    lines.push(`target state: ${String(exit)}`);
+  }
+  if (targetOutput.trim()) {
+    lines.push('Target output:', targetOutput.trim());
+  }
   if (electronOutput.trim()) {
     lines.push('Electron output:', electronOutput.trim());
   }
@@ -79,22 +150,38 @@ function childExit(child: ChildProcess): Promise<number | null> {
 }
 
 async function focusTargetWindow(title: string): Promise<void> {
-  const end = Date.now() + 8000;
+  const end = Date.now() + 12_000;
   while (Date.now() < end) {
     try {
-      await execFileAsync('swaymsg', [`[title="${title}"] focus`], { timeout: 3000 });
-      return;
+      const windows = await swayWindowNodes();
+      if (windows.some((node) => node.name === title)) {
+        await execFileAsync('swaymsg', [`[title="${title}"] focus`], { timeout: 3000 });
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const focused = (await swayWindowNodes()).find((node) => node.name === title);
+          if (focused?.focused) return;
+          await wait(150);
+        }
+        return;
+      }
     } catch {
-      await wait(200);
+      // Retry until sway reports the window.
     }
+    await wait(200);
   }
+  throw new Error(
+    `The "${title}" window did not appear in sway.\n${await uiDiagnostics('target window wait timeout')}`
+  );
 }
 
 function spawnWaylandTarget(): { child: ChildProcess; exit: Promise<number | null> } {
   const env: NodeJS.ProcessEnv = { ...process.env, GDK_BACKEND: 'wayland' };
   delete env.NO_AT_BRIDGE;
   env.GTK_MODULES = env.GTK_MODULES ? `${env.GTK_MODULES}:atk-bridge` : 'atk-bridge';
-  const child = spawn('python3', [atspiScript], { stdio: 'ignore', env });
+  const child = spawn('python3', [atspiScript], { stdio: ['ignore', 'pipe', 'pipe'], env });
+  targetChild = child;
+  targetOutput = '';
+  child.stdout?.on('data', appendTargetOutput);
+  child.stderr?.on('data', appendTargetOutput);
   children.push(child);
   return { child, exit: childExit(child) };
 }
@@ -225,9 +312,8 @@ test.describe.serial('Lumen native Wayland session', () => {
   test('targets and clicks a GTK Wayland window with ydotool', async () => {
     test.setTimeout(90_000);
     const { exit } = spawnWaylandTarget();
-    await wait(2500);
     await focusTargetWindow('Lumen Wayland target');
-    await wait(400);
+    await wait(500);
     await page.getByTestId('request-input').fill('Click OK', { force: true });
     try {
       await page
