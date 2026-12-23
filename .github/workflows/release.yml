@@ -2,13 +2,9 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
-    branches: [main]
-    paths:
-      - 'package.json'
-      - '.github/workflows/release.yml'
-      - 'scripts/sign-release.mjs'
 
 permissions:
   contents: write
@@ -16,63 +12,114 @@ permissions:
   attestations: write
 
 concurrency:
-  group: lumen-release-${{ github.ref }}
-  cancel-in-progress: true
+  group: lumen-release
+  cancel-in-progress: false
 
 jobs:
   release:
     name: Build and publish signed Linux release
     if: github.repository == 'Hocine123321/lumen-desktop'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          fetch-tags: true
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Resolve and verify release tag
-        id: release_tag
+      - name: Resolve release tag and auto-increment version
+        id: release_meta
         run: |
+          skip="false"
+          tag=""
+          version=""
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            node scripts/check-release-version.mjs "$tag"
           else
-            tag="v$(node -p "require('./package.json').version")"
+            message="$(git log -1 --format=%s "$GITHUB_SHA")"
+            case "$message" in
+              *"[skip release]"*|"Publish stable channel "*|"Publish beta channel "*)
+                echo "Skipping release for: $message"
+                skip="true"
+                ;;
+            esac
+            if [ "$skip" = "false" ]; then
+              changed="$(git diff-tree --no-commit-id --name-only -r -m "$GITHUB_SHA" | grep -v '^updates/' | grep -v '^$' || true)"
+              if [ -z "$changed" ]; then
+                echo "Only channel feed files changed; skipping release."
+                skip="true"
+              fi
+            fi
+            if [ "$skip" = "false" ]; then
+              git config user.name "lumen-release-bot"
+              git config user.email "lumen-release-bot@users.noreply.github.com"
+              git fetch origin main --tags
+              git checkout -B main origin/main
+              version="$(node scripts/next-release-version.mjs --package package.json --write)"
+              tag="v${version}"
+              node scripts/check-release-version.mjs "$tag"
+              git add package.json
+              if git diff --cached --quiet; then
+                echo "No package version change needed for ${tag}."
+              else
+                git commit -m "Release ${tag} [skip release]"
+                pushed="false"
+                for attempt in 1 2 3; do
+                  if git pull --rebase origin main && git push origin HEAD:main; then
+                    pushed="true"
+                    break
+                  fi
+                  sleep 3
+                done
+                if [ "$pushed" != "true" ]; then
+                  echo "Failed to push the release version bump for ${tag}." >&2
+                  exit 1
+                fi
+              fi
+            fi
           fi
-          version="$(node -p "require('./package.json').version")"
           channel="stable"
           case "$tag" in *-*) channel="beta" ;; esac
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          node scripts/check-release-version.mjs "$tag"
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Install dependencies
+        if: steps.release_meta.outputs.skip != 'true'
         run: pnpm install --no-frozen-lockfile
       - name: Typecheck and unit tests
+        if: steps.release_meta.outputs.skip != 'true'
         run: |
           pnpm typecheck
           pnpm test
       - name: Build Linux installers
+        if: steps.release_meta.outputs.skip != 'true'
         run: pnpm dist:linux
       - name: Sign artifacts, checksums, and provenance
+        if: steps.release_meta.outputs.skip != 'true'
         env:
           LUMEN_SIGNING_PRIVATE_KEY: ${{ secrets.LUMEN_SIGNING_PRIVATE_KEY }}
         run: |
           node scripts/sign-release.mjs \
             --dir release --out release \
             --repo "$GITHUB_REPOSITORY" \
-            --tag "${{ steps.release_tag.outputs.tag }}" \
-            --version "${{ steps.release_tag.outputs.version }}" \
-            --channel "${{ steps.release_tag.outputs.channel }}" \
+            --tag "${{ steps.release_meta.outputs.tag }}" \
+            --version "${{ steps.release_meta.outputs.version }}" \
+            --channel "${{ steps.release_meta.outputs.channel }}" \
             --rollout 100 \
-            --commit "$GITHUB_SHA" \
+            --commit "${{ steps.release_meta.outputs.release_sha }}" \
             --workflow "$GITHUB_WORKFLOW_REF" \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT"
           ls -lh release
       - name: Attest build provenance
+        if: steps.release_meta.outputs.skip != 'true'
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
@@ -81,10 +128,12 @@ jobs:
             release/SHA256SUMS.txt
             release/provenance.json
       - name: Create draft release, upload signed assets, and publish
+        if: steps.release_meta.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release_tag.outputs.tag }}
-          RELEASE_CHANNEL: ${{ steps.release_tag.outputs.channel }}
+          RELEASE_TAG: ${{ steps.release_meta.outputs.tag }}
+          RELEASE_CHANNEL: ${{ steps.release_meta.outputs.channel }}
+          RELEASE_SHA: ${{ steps.release_meta.outputs.release_sha }}
         run: |
           tag="$RELEASE_TAG"
           channel="$RELEASE_CHANNEL"
@@ -115,11 +164,14 @@ jobs:
           if [ "$channel" = "beta" ]; then prerelease_flag=(--prerelease); fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag already exists; uploading assets with clobber."
+          elif git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
               --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
           else
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$RELEASE_SHA" \
               --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
           fi
           gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
@@ -129,9 +181,10 @@ jobs:
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           fi
       - name: Publish channel feed to main
+        if: steps.release_meta.outputs.skip != 'true'
         env:
-          CHANNEL: ${{ steps.release_tag.outputs.channel }}
-          VERSION: ${{ steps.release_tag.outputs.version }}
+          CHANNEL: ${{ steps.release_meta.outputs.channel }}
+          VERSION: ${{ steps.release_meta.outputs.version }}
         run: |
           cp "release/${CHANNEL}.json" "/tmp/lumen-${CHANNEL}.json"
           git config user.name "lumen-release-bot"

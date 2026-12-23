@@ -32,7 +32,8 @@ jobs:
             xvfb openbox xdotool libgtk-3-0 libnss3 libasound2t64 libgbm1 \
             libxss1 libxtst6 libatspi2.0-0 libuuid1 libsecret-1-0 \
             libnotify4 xdg-utils \
-            at-spi2-core dbus-x11 tesseract-ocr tesseract-ocr-eng python3-tk
+            at-spi2-core dbus-x11 tesseract-ocr tesseract-ocr-eng python3-tk zenity \
+            gsettings-desktop-schemas
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
       - name: Typecheck
@@ -46,7 +47,7 @@ jobs:
       - name: Electron e2e under Xvfb (real screen capture, OCR, and xdotool)
         run: |
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- bash -c \
-            'openbox --sm-disable >/tmp/openbox.log 2>&1 & sleep 1; pnpm test:e2e:x11'
+            'timeout 5s gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true; openbox --sm-disable >/tmp/openbox.log 2>&1 & sleep 1; pnpm test:e2e:x11'
       - name: Upload e2e results
         if: always()
         uses: actions/upload-artifact@v7

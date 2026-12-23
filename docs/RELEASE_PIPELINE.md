@@ -6,7 +6,7 @@ This document covers the GitHub Actions workflows that compile, test, sign, pack
 
 - Every push and pull request is checked without secrets.
 - Every push to `main` produces downloadable, signed Linux x64 `.AppImage` and `.deb` files with checksums and provenance.
-- A `v*` tag, or a versioned `package.json` change on `main`, produces a signed GitHub Release. Tags containing `-` are beta pre-releases; other tags are stable.
+- Every new commit on `main` publishes a new signed GitHub Release with an automatically incremented minor version (`0.2.0`, `0.3.0`, …). A manual `v*` tag still publishes a release for that tag; tags containing `-` are beta pre-releases.
 - The release job refuses to publish when the tag and `package.json` version disagree.
 - Stable and beta update channels support staged rollout, rollback, and a post-update health check without ever updating during an active session.
 - No private Actions minutes are required; the main repo is public.
@@ -18,7 +18,7 @@ This document covers the GitHub Actions workflows that compile, test, sign, pack
 |---|---|---|---|---|
 | `ci.yml` | Push to `main`, pull request | Typecheck, unit tests, build, fixture Electron e2e, real X11 capture + OCR + `xdotool` e2e under Xvfb + openbox + `dbus-run-session` | `lumen-e2e-results` artifacts | None |
 | `linux-packages.yml` | Push to `main`, `workflow_dispatch` | Typecheck, unit tests, AppImage + deb build, signing, checksums, provenance, attestation | Signed installers and metadata artifact | None |
-| `release.yml` | Push of a `v*` tag, or a `package.json`/`release.yml`/`scripts/sign-release.mjs` change on `main` | Version gate, typecheck, unit tests, build, signing, provenance, attestation, release upload | GitHub Release assets | Publishes or updates `updates/<channel>.json` on `main` |
+| `release.yml` | Push to `main` or a `v*` tag | Auto-version bump, version gate, typecheck, unit tests, build, signing, provenance, attestation, release upload | GitHub Release assets | Commits the package version bump, then publishes or updates `updates/<channel>.json` on `main` |
 | `channel.yml` | Manual `workflow_dispatch` | Download signed release assets, verify signatures, build a signed channel manifest | Channel manifest | Commits `updates/<channel>.json` to `main` |
 
 Only `Hocine123321/lumen-desktop` runs the jobs. The former `lumen-desktop-ci` mirror keeps the same code but skips its jobs, so there are no duplicate runs or billing failures.
@@ -27,7 +27,9 @@ Only `Hocine123321/lumen-desktop` runs the jobs. The former `lumen-desktop-ci` m
 
 It runs typecheck, unit tests, build, fixture Electron e2e, and real X11 e2e under Xvfb + openbox + `dbus-run-session`.
 
-Unit tests include the release signing script, update manifest/rollout logic, and the update manager (signed manifest checks, checksum/signature failure, install/backup, rollback, session pause, auto-update waiting, and post-update health-check rollback). Fixture e2e includes a local signed update feed that verifies a manifest, pauses during an active session, installs a signed AppImage into a temporary target, and rolls back.
+The real X11 suite covers continuous screen capture; OCR targeting of a Tk target dialog; read-only and dry-run modes leaving the real target untouched; approval approve and deny paths; real GTK accessibility targeting through AT-SPI with a Zenity dialog; real `xdotool` clicks and typing; and DOM verification of the scratch field.
+
+Unit tests include the release signing script, the automatic version bump script, update manifest/rollout logic, and the update manager (signed manifest checks, checksum/signature failure, install/backup, rollback, session pause, auto-update waiting, and post-update health-check rollback). Fixture e2e includes a local signed update feed that verifies a manifest, pauses during an active session, installs a signed AppImage into a temporary target, and rolls back.
 
 ## Signing, checksums, and provenance
 
@@ -68,13 +70,14 @@ The channel manifest is signed with Ed25519 over a canonical JSON payload. It li
 
 ## `release.yml` — signed GitHub Release compiler
 
-1. Resolve `v<package version>` (or the pushed tag) and run `scripts/check-release-version.mjs`.
-2. Determine channel: a tag containing `-` is `beta`, otherwise `stable`.
-3. Install, typecheck, unit test, and run `pnpm dist:linux`.
-4. Run `scripts/sign-release.mjs` with the tag, version, channel, commit, and workflow metadata.
-5. Attest build provenance.
-6. Create a draft release if missing (`--prerelease` for beta), upload all signed assets with `--clobber`, and publish the draft. Stable releases become latest; beta releases stay pre-releases.
-7. Commit `updates/<channel>.json` to `main` so the app's default raw feed sees the new channel manifest.
+1. On a `main` push, skip bot feed commits and commits marked `[skip release]`. Otherwise update to the latest `main`, compute the next minor version with `scripts/next-release-version.mjs` (for example `0.1.0` → `0.2.0`, `0.2.0` → `0.3.0`), commit the `package.json` version bump as `Release vX.Y.Z [skip release]`, and push it.
+2. On a `v*` tag push, verify the tag against `package.json` with `scripts/check-release-version.mjs`.
+3. Determine channel: a tag containing `-` is `beta`, otherwise `stable`.
+4. Install, typecheck, unit test, and run `pnpm dist:linux`.
+5. Run `scripts/sign-release.mjs` with the tag, version, channel, release commit, and workflow metadata.
+6. Attest build provenance.
+7. Create a draft release if missing (`--prerelease` for beta), upload all signed assets with `--clobber`, and publish the draft. Stable releases become latest; beta releases stay pre-releases.
+8. Commit `updates/<channel>.json` to `main` so the app's default raw feed sees the new channel manifest.
 
 Re-running the workflow finds the existing release and re-uploads assets. The channel feed commit is skipped if the manifest is unchanged.
 
@@ -131,7 +134,7 @@ Settings include `updateChannel` (`stable`/`beta`) and `autoUpdate`. Auto-update
 | Update rollout too broad | Dispatch **Update channel** for the same tag with a lower rollout percentage or `0` to pause |
 | New AppImage fails its health check | Lumen restores `.previous` and relaunches the previous version automatically |
 | User wants the previous version | Use **Roll back** in the Updates panel (AppImage installs) |
-| Version mismatch | Bump `package.json`, commit, and let the release workflow resolve the new tag |
+| Version mismatch | Let the release workflow bump and commit the next version, or bump `package.json` manually above the latest tag |
 | Workflow needs a dry run | Use `linux-packages.yml` or `channel.yml`; stable/beta changes are explicit dispatches |
 
 ## Known gaps
@@ -142,4 +145,4 @@ Settings include `updateChannel` (`stable`/`beta`) and `autoUpdate`. Auto-update
 - The Electron app is not debsig-signed; signatures are detached Ed25519 files/manifests plus GitHub attestations.
 - No delta updates, no staged rollout by percentage of _users_ beyond the deterministic install bucket, and no server-side telemetry.
 - `latest-linux.yml` is still published by electron-builder, but Lumen uses its own signed channel manifests.
-- Branch-triggered release path has run for `v0.1.0`; the direct pre-existing `v*` tag push and beta pre-release paths have not yet been exercised separately.
+- Branch-triggered release path has run for `v0.1.0`; the per-commit automatic version bump, direct `v*` tag push, and beta pre-release paths have not yet been exercised separately.

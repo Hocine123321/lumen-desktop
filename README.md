@@ -21,7 +21,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - Push-to-talk placeholder (no microphone or STT yet).
 - Signed Linux releases: Ed25519 signatures on the AppImage, deb, checksums, provenance, and channel manifests, plus GitHub build-provenance attestations.
 - Stable/beta update channels with staged rollout, signed AppImage self-updates, verified deb downloads, rollback, and a post-update health check; updates pause during active sessions.
-- GitHub Actions CI, signed Linux installer builds (`AppImage` + `.deb`), and release/channel workflows.
+- GitHub Actions CI, signed Linux installer builds (`AppImage` + `.deb`), per-commit automatic releases (`0.2.0`, `0.3.0`, …), and release/channel workflows.
 
 ## Run it
 
@@ -128,7 +128,7 @@ Release and package workflows run `scripts/sign-release.mjs` after `pnpm dist:li
 - writes `SHA256SUMS.txt`, its signature, `provenance.json`, its signature, and the public key;
 - builds and signs a `stable.json` or `beta.json` channel manifest with artifact URLs, sizes, hashes, signatures, rollout percentage, and notes.
 
-Set the repository secret `LUMEN_SIGNING_PRIVATE_KEY` to a PKCS#8 Ed25519 private key PEM for a persistent signer. Without it, workflows use an ephemeral key for that run and publish the public key with the release. A pre-release tag such as `v0.2.0-beta.1` publishes the `beta` channel; normal tags publish `stable`. The release workflow also creates a GitHub build-provenance attestation for the installers, checksums, and provenance.
+Set the repository secret `LUMEN_SIGNING_PRIVATE_KEY` to a PKCS#8 Ed25519 private key PEM for a persistent signer. Without it, workflows use an ephemeral key for that run and publish the public key with the release. A pre-release tag such as `v0.2.0-beta.1` publishes the `beta` channel; normal tags publish `stable`. On every push to `main`, the release workflow bumps the minor version, commits the package version, builds, signs, attests, and publishes a new GitHub Release with its channel feed. The release workflow also creates a GitHub build-provenance attestation for the installers, checksums, and provenance.
 
 ### Update channels, staged rollout, and rollback
 
@@ -169,9 +169,9 @@ pnpm dist:linux
 
 GitHub Actions:
 
-- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 test uses real screen capture, OCR targeting of a Tk target dialog's buttons, `xdotool` clicks and typing, approval gates, and DOM verification of the scratch field.
+- `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 suite covers real screen capture, OCR targeting of a Tk target dialog's buttons, read-only and dry-run safety checks, approval approve and deny paths, real GTK accessibility targeting through AT-SPI, `xdotool` clicks and typing, and DOM verification of the scratch field.
 - `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes, signs them with checksums and provenance, attests build provenance, and uploads them as workflow artifacts.
-- `.github/workflows/release.yml` runs on `v*` tags or versioned `package.json` changes on `main`, verifies the tag/version, builds, signs, attests, publishes a GitHub Release (pre-releases for beta tags), and publishes the channel feed. `v0.1.0` is live.
+- `.github/workflows/release.yml` runs on every push to `main` and on `v*` tags. For each new main commit it bumps the minor version with `scripts/next-release-version.mjs`, commits the package version, verifies the tag/version, builds, signs, attests, publishes a GitHub Release (pre-releases for beta tags), and publishes the channel feed. `v0.1.0` is live.
 - `.github/workflows/channel.yml` manually publishes or rolls back a stable/beta channel at a chosen rollout percentage.
 - See [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for the release and compiler plan.
 
@@ -202,13 +202,14 @@ GitHub Actions:
 - `src/main/updateManager.ts` — signed update checks, staged rollout, install/rollback, and post-update health checks.
 - `src/shared/updates.ts` / `updateSchemas.ts` — update version/rollout logic and manifest schemas.
 - `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
+- `scripts/next-release-version.mjs` — automatic minor-version bump for per-commit releases.
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI, icons, and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
 - `tests/unit/` — Vitest unit tests (desktop session, update manager, release signing scripts, policy, state machine, providers, helpers).
 - `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, signed update install/rollback flow).
-- `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real capture, OCR + xdotool actions, scratch typing).
+- `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real capture, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing).
 - `docs/PROTOTYPE.md` — prototype acceptance and handoff notes.
 - `docs/RELEASE_PIPELINE.md` — signed release workflows, update channels, staged rollout, rollback, and recovery plan.
 - `docs/PLAN2.md` — full polished rewrite plan (Plan 2 of 2).

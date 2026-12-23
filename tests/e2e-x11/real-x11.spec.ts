@@ -42,13 +42,8 @@ async function findLumenWindow(): Promise<string> {
   throw new Error('Lumen window was not found with xdotool.');
 }
 
-function spawnTarget(): { exit: Promise<number | null> } {
-  const child = spawn('python3', [targetScript], {
-    stdio: 'ignore',
-    env: { ...process.env, NO_AT_BRIDGE: '1' }
-  });
-  children.push(child);
-  const exit = new Promise<number | null>((resolve) => {
+function childExit(child: ChildProcess): Promise<number | null> {
+  return new Promise<number | null>((resolve) => {
     let settled = false;
     const finish = (code: number | null): void => {
       if (settled) return;
@@ -58,15 +53,40 @@ function spawnTarget(): { exit: Promise<number | null> } {
     child.once('exit', (code) => finish(code));
     child.once('error', () => finish(null));
   });
-  return { exit };
 }
 
-async function findTargetWindow(): Promise<string> {
+function spawnTarget(): { child: ChildProcess; exit: Promise<number | null> } {
+  const child = spawn('python3', [targetScript], {
+    stdio: 'ignore',
+    env: { ...process.env, NO_AT_BRIDGE: '1' }
+  });
+  children.push(child);
+  return { child, exit: childExit(child) };
+}
+
+function spawnZenityTarget(): { child: ChildProcess; exit: Promise<number | null> } {
+  const child = spawn(
+    'zenity',
+    [
+      '--info',
+      '--title=Lumen AT-SPI target',
+      '--text=Lumen AT-SPI target',
+      '--ok-label=OK',
+      '--width=360',
+      '--height=160'
+    ],
+    { stdio: 'ignore', env: { ...process.env } }
+  );
+  children.push(child);
+  return { child, exit: childExit(child) };
+}
+
+async function findWindowByTitle(title: string): Promise<string> {
   const end = Date.now() + 9000;
   while (Date.now() < end) {
     for (const args of [
-      ['search', '--onlyvisible', '--name', '^Lumen X11 target$'],
-      ['search', '--onlyvisible', '--name', 'Lumen X11 target']
+      ['search', '--onlyvisible', '--name', `^${title}$`],
+      ['search', '--onlyvisible', '--name', title]
     ]) {
       try {
         const out = await xdotool(args);
@@ -78,17 +98,43 @@ async function findTargetWindow(): Promise<string> {
     }
     await wait(200);
   }
-  throw new Error('The Lumen X11 target window was not found with xdotool.');
+  throw new Error(`The ${title} window was not found with xdotool.`);
 }
 
-async function openTargetWindow(): Promise<{ exit: Promise<number | null> }> {
-  const { exit } = spawnTarget();
+async function findTargetWindow(): Promise<string> {
+  return findWindowByTitle('Lumen X11 target');
+}
+
+async function openTargetWindow(): Promise<{
+  child: ChildProcess;
+  exit: Promise<number | null>;
+}> {
+  const { child, exit } = spawnTarget();
   const id = await findTargetWindow();
   await xdotool(['windowmove', id, '20', '20']);
   await xdotool(['windowraise', id]).catch(() => undefined);
   await xdotool(['windowactivate', id]).catch(() => undefined);
   await wait(500);
-  return { exit };
+  return { child, exit };
+}
+
+async function openZenityTarget(): Promise<{
+  child: ChildProcess;
+  exit: Promise<number | null>;
+}> {
+  const { child, exit } = spawnZenityTarget();
+  const id = await findWindowByTitle('Lumen AT-SPI target');
+  await xdotool(['windowmove', id, '20', '20']);
+  await xdotool(['windowraise', id]).catch(() => undefined);
+  await xdotool(['windowactivate', id]).catch(() => undefined);
+  await wait(1200);
+  return { child, exit };
+}
+
+async function stopTarget(child: ChildProcess, exit: Promise<number | null>): Promise<void> {
+  if (child.exitCode !== null) return;
+  child.kill('SIGTERM');
+  await Promise.race([exit, wait(3000)]);
 }
 
 async function expectExit(
@@ -214,6 +260,42 @@ test.describe.serial('Lumen real X11 session', () => {
     await expect(page.getByTestId('capture-status')).not.toContainText('Fixture desktop');
   });
 
+  test('read-only and dry-run leave the real target untouched, then Drive clicks OK', async () => {
+    test.setTimeout(90_000);
+    const { child, exit } = await openTargetWindow();
+    const log = page.getByTestId('action-log');
+
+    await page.getByTestId('mode-select').selectOption('read-only');
+    await page.getByTestId('request-input').fill('Click OK');
+    await page.getByTestId('plan-run').click();
+    await expect(log).toContainText('Read-only: skipped click step "Click the OK button"', {
+      timeout: 35_000
+    });
+    await expect(log).toContainText('Read-only session complete — no actions were executed.', {
+      timeout: 35_000
+    });
+    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 10_000 });
+    expect(child.exitCode).toBeNull();
+
+    await page.getByTestId('mode-select').selectOption('dry-run');
+    await page.getByTestId('plan-run').click();
+    await expect(log).toContainText(
+      'Dry run: would click button "OK" — resolves to "OK" (button, OCR',
+      { timeout: 35_000 }
+    );
+    await expect(log).toContainText('Dry run complete — no actions were executed.', {
+      timeout: 35_000
+    });
+    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 10_000 });
+    expect(child.exitCode).toBeNull();
+
+    await page.getByTestId('mode-select').selectOption('drive');
+    await page.getByTestId('plan-run').click();
+    await expectExit(exit, 103);
+    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await expect(log).toContainText('xdotool click on "OK"');
+  });
+
   test('clicks the real OK button found through OCR and verifies the screen changed', async () => {
     test.setTimeout(90_000);
     const { exit } = await openTargetWindow();
@@ -258,6 +340,37 @@ test.describe.serial('Lumen real X11 session', () => {
     await expect(log).toContainText('xdotool click on "Delete"');
     await expect(log).toContainText('Verified: screen changed');
     await expectExit(exit, 102);
+  });
+
+  test('denies the real Send approval without clicking the target', async () => {
+    test.setTimeout(90_000);
+    const { child, exit } = await openTargetWindow();
+    await page.getByTestId('mode-select').selectOption('drive');
+    await page.getByTestId('request-input').fill('Click Send');
+    await page.getByTestId('plan-run').click();
+    await expectApprovalResolved();
+    await expect(page.getByTestId('status')).toHaveText('awaiting approval');
+    await page.getByTestId('deny').click();
+    await expect(page.getByTestId('status')).toHaveText('stopped');
+    const log = page.getByTestId('action-log');
+    await expect(log).toContainText('Denied. No send or delete action ran.');
+    await wait(500);
+    expect(child.exitCode).toBeNull();
+    await stopTarget(child, exit);
+  });
+
+  test('clicks a real GTK dialog through the accessibility tree', async () => {
+    test.setTimeout(90_000);
+    const { exit } = await openZenityTarget();
+    await page.getByTestId('mode-select').selectOption('drive');
+    await page.getByTestId('request-input').fill('Click OK');
+    await page.getByTestId('plan-run').click();
+    const log = page.getByTestId('action-log');
+    await expect(log).toContainText('xdotool click', { timeout: 45_000 });
+    await expect(log).toContainText('(button, accessibility', { timeout: 15_000 });
+    await expectExit(exit, 0);
+    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await expect(page.getByTestId('observation')).toContainText('Accessibility: ready');
   });
 
   test('types into the Lumen scratch field with xdotool and verifies the DOM', async () => {
