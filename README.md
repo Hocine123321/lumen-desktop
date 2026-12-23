@@ -18,7 +18,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - Send and delete steps **pause for approval** in Drive mode; read-only and dry-run sessions never execute input.
 - **Live planners:** Gemini 4 Neon (text-only) is the default provider; OpenCode Console is selectable with a non-OpenAI default model (`qwen3.8-omni-flash`); user-defined custom provider profiles can use OpenAI-style chat completions or Gemini-style generateContent. Lumen sends the request and the semantic desktop observation (no screenshot) to the selected planner.
 - **Custom provider profiles:** add, edit, delete, and select local profiles in Settings with name, base URL, API key, model, request format, and optional headers; Test connection reports success or failure inline.
-- **Scripted test mode:** keep deterministic plans for tests and offline demos (`LUMEN_PROVIDER=scripted` or the Provider selector).
+- **Scripted test mode:** keep deterministic plans for tests and offline demos (`LUMEN_PROVIDER=scripted` or the Offline demo planner).
 - Read-only / dry-run / drive modes; prompt-injection warning; session timer; structured action log; scripted demos and driver smoke test.
 - **Voice steering:** push-to-talk and continuous microphone input through Gemini Live 1 (using the saved Gemini API key or `GEMINI_API_KEY`), with visible Connecting/Listening/Speaking/Muted/Error states, live user and model transcripts, mute, barge-in that stops playback when you speak, and an explicit **Stop voice** control. Spoken requests enter the Task field and use the same observe → plan → approval → execute path; raw audio is never written to disk.
 - Signed Linux releases: Ed25519 signatures on the AppImage, deb, checksums, provenance, and channel manifests, plus GitHub build-provenance attestations.
@@ -75,20 +75,21 @@ The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, 
 
 ## Use the live session
 
-1. Open **Settings** from the top navigation and paste a Gemini API key and/or an OpenCode API key, then click **Save settings** in the top bar. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list; custom profiles live under **Settings → Providers**.
-2. Return to **Session** and choose a mode in the left sidebar. **Read only** observes and highlights; **Dry run** resolves targets and logs actions without sending them; **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
-3. Click **Start capture** in the Session sidebar to start the live desktop preview. The Perception row under Live capture shows the backend (`display-media`, `desktop-capturer`, or `fixture`), platform (`x11` or `wayland`), FPS, frame age, dropped frames, and any capture notice.
-4. Describe a task in the request box, for example `Click OK`, or `Type "hello" into the scratch field`, then click **Plan & run**.
+1. Open **Settings** from the top navigation and paste a Gemini API key and/or an OpenCode API key, then click **Save settings** in the top bar. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list; custom profiles live under **Settings → Planners & keys**. The Settings page shows which keys are saved, lets you show/hide each key while checking it, and marks unsaved changes until you save.
+2. Return to **Session**. If the selected planner has no key yet, a quick setup card links straight to the right Settings field (or switches to the offline demo). Choose what Lumen should do in **Run setup**: **Read only** plans and highlights without clicking, **Dry run** checks targets without acting, and **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
+3. Capture starts automatically when you run a task, and you can click **Start capture** in the Session sidebar to preview the desktop first. The Perception row under Screen preview shows the backend (`display-media`, `desktop-capturer`, or `fixture`), platform (`x11` or `wayland`), FPS, frame age, dropped frames, and any capture notice.
+4. Describe a task in the request box, for example `Click OK`, or `Type "hello" into the scratch field`, then click **Plan & run** (or press `Ctrl`/`Cmd`+`Enter`). Example task chips fill the box for you when it is empty. After a Read only or Dry run, **Run in Drive** repeats the same request and executes the steps.
 5. For voice steering, save a Gemini API key, then hold **Hold to talk** or turn on **Continuous** in the Voice steering panel. The panel shows Connecting/Listening/Speaking/Muted/Error states and live You/Gemini Live transcripts. Speak during a reply to stop playback (barge-in), use **Mute** to pause microphone input, and **Stop voice** to end the session. When an utterance finishes, the transcript fills the Task field and starts the same plan/approval path, or stays in the Task field if a session is already active.
 6. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets (preferring the active window and enabled controls), and executes the steps. Every step reports its target source, confidence, alternatives, and verification result in the plan and transcript. If a target disappears, a step fails, or the desktop changes significantly between steps, Lumen automatically replans the remaining work up to twice; replanned send/delete steps pause for approval again in Drive mode.
-7. If a send or delete step needs approval, review the target in the approval modal and choose **Approve** or **Deny**.
+7. If a send or delete step needs approval, review the target in the approval modal and choose **Approve & run** or **Don't run**.
 8. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Stop now also cancels the active verification/action wait. Errors stop the session and stay visible until the next run.
+9. Driver selection, overlay highlights, and the session timer live under **Advanced controls** in Run setup; the Practice field at the bottom of the sidebar lets you test typing safely.
 
 Global shortcuts: `Ctrl/Cmd+Shift+Space` toggles a session run, `Ctrl/Cmd+Shift+X` stops. Shortcuts are disabled in the Playwright runs.
 
 ## Scripted test mode
 
-Select **Scripted test mode (offline)** in the Provider selector, or launch with `LUMEN_PROVIDER=scripted`. This keeps deterministic plans for tests:
+Select **Offline demo (scripted)** in the Planner selector, or launch with `LUMEN_PROVIDER=scripted`. This keeps deterministic plans for tests:
 
 - **Show me** highlights a target with the overlay.
 - **Type a note** focuses the Lumen scratch field and types a short note.
@@ -110,7 +111,7 @@ The Voice steering panel uses Gemini Live 1 (`models/gemini-live-1`) over a raw 
 
 ## OpenCode Console planner
 
-Select **OpenCode Console (text planner)** in the Provider selector. Save an OpenCode API key in Settings (or set `OPENCODE_API_KEY`) and use the documented non-OpenAI default model `qwen3.8-omni-flash`, or enter another OpenCode chat model ID. No OpenAI model or key is used.
+Select **OpenCode Console** in the Planner selector. Save an OpenCode API key in Settings (or set `OPENCODE_API_KEY`) and use the documented non-OpenAI default model `qwen3.8-omni-flash`, or enter another OpenCode chat model ID. No OpenAI model or key is used.
 
 - **Refresh models** calls `GET https://opencode.ai/inference/v1/models` with the OpenCode key as a Bearer token, keeps chat models (including entries without a `type`), skips embedding/image/video/transcription/speech/decision models, deduplicates and sorts them, and shows up to 500. A missing key, HTTP failure, or malformed list is reported inline.
 - Planning sends the same request and semantic observation prompt to `POST https://opencode.ai/inference/openai/v1/chat/completions` with `{ model, messages: [{ role: "user", content }], temperature: 0.1, stream: false }`, accepts plain, fenced, or embedded JSON, and validates it with the same generated-plan schema as Gemini. Plans use `opencode-` ids.
@@ -120,7 +121,7 @@ The OpenCode key is stored locally in `settings.json` and is never logged.
 
 ## Custom AI provider profiles
 
-Open **Settings → Providers → Custom AI providers** to add, edit, delete, and select local planner profiles. Each profile stores a name, base URL, API key, model, request format, and optional headers. Profiles and keys stay in the local `settings.json` file and are never logged. Click **Save settings** to persist profile changes.
+Open **Settings → Planners & keys → Custom AI providers** to add, edit, delete, and select local planner profiles. Each profile stores a name, base URL, API key, model, request format, and optional headers. Profiles and keys stay in the local `settings.json` file and are never logged. Click **Save settings** to persist profile changes.
 
 - **OpenAI-style chat completions** posts to `<base URL>/chat/completions` with `{ model, messages: [{ role: "user", content }], temperature: 0.1, stream: false }` and uses the API key as a Bearer token unless an `Authorization` header is supplied. A base URL that already ends with `/chat/completions` is used as-is instead of appending the path twice.
 - **Gemini-style generateContent** posts to `<base URL>/models/<model>:generateContent` with `contents` and `generationConfig.responseMimeType: "application/json"`, and uses the API key as an `x-goog-api-key` header unless that or an `Authorization` header is supplied. A URL that already ends with `:generateContent` is used as-is.

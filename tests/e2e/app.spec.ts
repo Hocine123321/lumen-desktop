@@ -347,4 +347,25 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
       await mock.close();
     }
   });
+
+  test('offers quick setup, example tasks, and unsaved-change feedback', async () => {
+    await page.getByTestId('nav-session').click();
+    await page.getByTestId('request-input').fill('');
+    await page.getByTestId('provider-select').selectOption('gemini');
+    await expect(page.getByTestId('setup-guide')).toBeVisible();
+    await expect(page.getByTestId('task-suggestion-show-me')).toBeVisible();
+    await page.getByTestId('task-suggestion-show-me').click();
+    await expect(page.getByTestId('request-input')).toHaveValue(
+      'Show me where to click on this screen.'
+    );
+    await page.getByTestId('setup-try-offline').click();
+    await expect(page.getByTestId('setup-guide')).toBeHidden();
+
+    await page.getByTestId('nav-settings').click();
+    await expect(page.getByTestId('gemini-key')).toHaveAttribute('type', 'password');
+    await page.getByTestId('gemini-key-toggle').click();
+    await expect(page.getByTestId('gemini-key')).toHaveAttribute('type', 'text');
+    await page.getByTestId('gemini-key').fill('test-key');
+    await expect(page.getByTestId('settings-save-status')).toContainText('Unsaved changes');
+  });
 });

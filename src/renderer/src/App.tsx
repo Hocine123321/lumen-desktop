@@ -5,7 +5,6 @@ import { appendTranscript } from './voiceAudio';
 import { VoiceAudioEngine } from './voiceEngine';
 import {
   modeDecision,
-  modeHint,
   modeLabel,
   requiresApproval
 } from '../../shared/policy';
@@ -80,6 +79,33 @@ const SCENARIO_REQUESTS: Record<ScenarioId, string> = {
   approval: 'Send the prepared message — ask me before it leaves.',
   'prompt-injection': 'Review the suspicious on-screen instruction before sending anything.'
 };
+
+const TASK_SUGGESTIONS: Array<{ id: string; label: string; prompt: string }> = [
+  { id: 'show-me', label: 'Show me where to click', prompt: 'Show me where to click on this screen.' },
+  { id: 'click-ok', label: 'Click OK', prompt: 'Click OK on the front window.' },
+  {
+    id: 'type-note',
+    label: 'Type into the scratch field',
+    prompt: 'Type "Hello from Lumen" into the Lumen scratch field.'
+  }
+];
+
+function settingsSignature(settings: Settings): string {
+  return JSON.stringify({
+    provider: settings.provider,
+    mode: settings.mode,
+    driver: settings.driver,
+    overlayEnabled: settings.overlayEnabled,
+    budgetMinutes: settings.budgetMinutes,
+    geminiApiKey: settings.geminiApiKey,
+    opencodeApiKey: settings.opencodeApiKey,
+    opencodeModel: settings.opencodeModel,
+    customProviders: settings.customProviders,
+    customProviderId: settings.customProviderId,
+    updateChannel: settings.updateChannel,
+    autoUpdate: settings.autoUpdate
+  });
+}
 
 interface CustomProviderDraft {
   id: string;
@@ -231,6 +257,9 @@ export default function App() {
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>('stable');
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [savedSettingsJson, setSavedSettingsJson] = useState('');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [showOpencodeKey, setShowOpencodeKey] = useState(false);
   const [view, setView] = useState<'session' | 'settings'>('session');
   const [settingsTab, setSettingsTab] = useState<'providers' | 'updates'>('providers');
 
@@ -257,6 +286,9 @@ export default function App() {
   const [approvalTarget, setApprovalTarget] = useState<ResolvedTarget | null>(null);
 
   const scratchRef = useRef<HTMLTextAreaElement | null>(null);
+  const requestInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const geminiKeyRef = useRef<HTMLInputElement | null>(null);
+  const opencodeKeyRef = useRef<HTMLInputElement | null>(null);
   const scratchValueRef = useRef('');
   const stoppedRef = useRef(false);
   const runLock = useRef(false);
@@ -861,6 +893,11 @@ export default function App() {
     await runFlow({ promptOverride: prompt, scenario, modeOverride });
   };
 
+  const runAgainInDrive = (): void => {
+    dispatch({ type: 'SET_MODE', mode: 'drive' });
+    void runFlow({ modeOverride: 'drive' });
+  };
+
   const approvePlan = async (): Promise<void> => {
     const plan = session.plan;
     if (!plan || session.status !== 'awaiting_approval' || runLock.current) return;
@@ -990,6 +1027,7 @@ export default function App() {
       setBudgetMinutes(saved.budgetMinutes);
       setUpdateChannel(saved.updateChannel);
       setAutoUpdate(saved.autoUpdate);
+      setSavedSettingsJson(settingsSignature(saved));
       setSettingsLoaded(true);
       setSettingsSaveState('saved');
       setSettingsSaveMessage('Settings saved.');
@@ -1044,6 +1082,20 @@ export default function App() {
     setCustomDraft(null);
     setCustomFormError('');
     setCustomTestResult(null);
+  };
+
+  const openSettingsForKey = (kind: 'gemini' | 'opencode' | 'custom'): void => {
+    setView('settings');
+    setSettingsTab('providers');
+    if (kind === 'custom') {
+      if (customProviders.length === 0 && !customDraft) openCustomEditor(null);
+      return;
+    }
+    window.setTimeout(() => {
+      const target = kind === 'gemini' ? geminiKeyRef.current : opencodeKeyRef.current;
+      target?.scrollIntoView({ block: 'center' });
+      target?.focus();
+    }, 120);
   };
 
   const saveCustomProfile = (): void => {
@@ -1579,6 +1631,7 @@ export default function App() {
         setBudgetMinutes(stored.budgetMinutes);
         setUpdateChannel(stored.updateChannel);
         setAutoUpdate(stored.autoUpdate);
+        setSavedSettingsJson(settingsSignature(stored));
         setSettingsLoaded(true);
         dispatch({ type: 'SET_MODE', mode: stored.mode });
         addLog('info', `Settings loaded. Provider: ${stored.provider}; mode: ${stored.mode}.`);
@@ -1721,9 +1774,64 @@ export default function App() {
               : 'ready';
   const selectedCustomProfile =
     customProviders.find((profile) => profile.id === customProviderId) ?? null;
+  const plannerReady =
+    provider === 'scripted' ||
+    (provider === 'gemini' && Boolean(apiKey.trim())) ||
+    (provider === 'opencode' && Boolean(opencodeApiKey.trim())) ||
+    (provider === 'custom' && Boolean(selectedCustomProfile));
+  const needsPlannerSetup =
+    settingsLoaded &&
+    !plannerReady &&
+    !controlsBusy &&
+    ['idle', 'done', 'stopped', 'error'].includes(session.status);
+  const platformNote =
+    perception?.platform === 'wayland'
+      ? 'Wayland'
+      : perception?.platform === 'fixture'
+        ? 'Fixture desktop'
+        : perception?.platform === 'x11'
+          ? 'X11 / XWayland'
+          : 'Local desktop';
+  const modeDescription =
+    session.mode === 'drive'
+      ? 'Clicks and types for you. Send and delete still ask first.'
+      : session.mode === 'dry-run'
+        ? 'Checks targets and logs what it would do, without acting.'
+        : 'Plans and highlights without clicking or typing anything.';
+  const primaryActionLabel =
+    running && session.status === 'planning'
+      ? 'Planning…'
+      : session.mode === 'drive'
+        ? 'Plan & run'
+        : session.mode === 'dry-run'
+          ? 'Plan & check'
+          : 'Plan & preview';
+  const shouldOfferDrive =
+    session.status === 'done' &&
+    session.mode !== 'drive' &&
+    !running &&
+    Boolean(session.plan?.steps.some((step) => step.kind !== 'highlight'));
   const missingRequest = provider !== 'scripted' && !request.trim();
   const budgetSeconds = budgetMinutes * 60;
   const budgetExceeded = elapsed >= budgetSeconds;
+  const currentSettings: Settings = {
+    provider,
+    mode: session.mode,
+    driver: driverSetting,
+    overlayEnabled,
+    budgetMinutes,
+    geminiApiKey: apiKey,
+    opencodeApiKey,
+    opencodeModel,
+    customProviders,
+    customProviderId,
+    updateChannel,
+    autoUpdate
+  };
+  const settingsDirty =
+    settingsLoaded &&
+    savedSettingsJson !== '' &&
+    settingsSignature(currentSettings) !== savedSettingsJson;
   const busyLabel = running
     ? session.status === 'listening'
       ? 'observing…'
@@ -1786,14 +1894,14 @@ export default function App() {
           : 'Deterministic plans for tests and demos; no network or API key required.';
   const requestHelper =
     provider === 'gemini'
-      ? 'Lumen observes the visible desktop, asks Gemini for a semantic plan, then executes and verifies each step.'
+      ? 'Describe one task. Lumen looks at your screen, makes a short plan, and checks each step.'
       : provider === 'opencode'
-        ? 'Lumen observes the visible desktop, asks OpenCode Console for a semantic plan, then executes and verifies each step.'
+        ? 'Describe one task. Lumen looks at your screen, makes a short plan, and checks each step.'
         : provider === 'custom'
           ? selectedCustomProfile
-            ? 'Lumen observes the visible desktop, asks the selected custom provider for a semantic plan, then executes and verifies each step.'
-            : 'Select or add a custom provider profile in Settings to plan with a custom provider.'
-          : 'Scripted test mode uses deterministic plans for the request.';
+            ? 'Describe one task. Lumen looks at your screen, makes a short plan, and checks each step.'
+            : 'Add or select a custom provider profile in Settings to plan with your own endpoint.'
+          : 'Offline demo mode: deterministic plans, no API key needed.';
   const planLoading =
     !session.plan &&
     !session.error &&
@@ -1898,17 +2006,19 @@ export default function App() {
             <span className={`status-dot status-${session.status}`} aria-hidden="true" />
             <span data-testid="status">{busyLabel}</span>
           </div>
-          <span className="topbar-note">
+          <span className="topbar-note" title="Current desktop session">
             <Icon name="shield" size={14} />
-            X11 / XWayland
+            {platformNote}
           </span>
           <button
             type="button"
-            className="button save-button"
+            className={`button save-button ${settingsDirty ? 'has-changes' : ''}`}
             data-testid="save-settings"
             onClick={() => void saveSettings()}
             disabled={settingsSaveState === 'saving'}
+            title={settingsDirty ? 'Save settings to apply unsaved changes' : 'Save settings'}
           >
+            {settingsDirty ? <span className="save-dot" aria-hidden="true" /> : null}
             <Icon name="save" size={16} />
             {settingsSaveState === 'saving' ? 'Saving…' : 'Save settings'}
           </button>
@@ -1958,19 +2068,21 @@ export default function App() {
                 </div>
                 <p className={`meter-note ${budgetExceeded ? 'is-warning' : ''}`}>
                   {budgetExceeded
-                    ? 'Mock budget reached. Stop or reset when ready.'
-                    : 'Local timer only. Lumen does not enforce a hard stop.'}
+                    ? 'Time budget reached. Stop or reset when ready.'
+                    : 'Timer only — step limits keep every run bounded.'}
                 </p>
               </div>
 
               <section className="sidebar-group" aria-label="Run setup">
                 <div className="group-head">
                   <h3>Run setup</h3>
-                  <Icon name="sliders" size={15} />
+                  <span className={`badge ${plannerReady ? 'badge-ok' : 'badge-warn'}`}>
+                    {plannerReady ? 'ready' : 'needs setup'}
+                  </span>
                 </div>
 
                 <label className="field">
-                  <span>Mode</span>
+                  <span>What Lumen does</span>
                   <div className="select-wrap">
                     <select
                       data-testid="mode-select"
@@ -1980,14 +2092,13 @@ export default function App() {
                       }
                       disabled={controlsBusy}
                     >
-                      <option value="read-only">Read only</option>
-                      <option value="dry-run">Dry run</option>
-                      <option value="drive">Drive</option>
+                      <option value="read-only">Read only — no clicks</option>
+                      <option value="dry-run">Dry run — plan check</option>
+                      <option value="drive">Drive — click &amp; type</option>
                     </select>
                     <Icon name="chevronDown" size={14} className="select-caret" />
                   </div>
-                  <small>{modeLabel(session.mode)}</small>
-                  <small>{modeHint(session.mode)}</small>
+                  <small>{modeDescription}</small>
                 </label>
 
                 <label className="field">
@@ -2005,83 +2116,96 @@ export default function App() {
                       }}
                       disabled={controlsBusy}
                     >
-                      <option value="gemini">Gemini 4 Neon (live text planner)</option>
-                      <option value="opencode">OpenCode Console (text planner)</option>
-                      <option value="custom">Custom AI provider (profile)</option>
-                      <option value="scripted">Scripted test mode (offline)</option>
+                      <option value="gemini">Gemini 4 Neon (recommended)</option>
+                      <option value="opencode">OpenCode Console</option>
+                      <option value="custom">Custom provider</option>
+                      <option value="scripted">Offline demo (scripted)</option>
                     </select>
                     <Icon name="chevronDown" size={14} className="select-caret" />
                   </div>
                   <small>{providerHint}</small>
-                </label>
-
-                <label className="field">
-                  <span>Action driver</span>
-                  <div className="select-wrap">
-                    <select
-                      data-testid="driver-select"
-                      value={driverSetting}
-                      onChange={(event) =>
-                        setDriverSetting(event.target.value as Settings['driver'])
+                  {!plannerReady ? (
+                    <button
+                      type="button"
+                      className="button button-quiet button-small field-inline-action"
+                      data-testid="planner-open-settings"
+                      onClick={() =>
+                        openSettingsForKey(
+                          provider === 'custom'
+                            ? 'custom'
+                            : provider === 'opencode'
+                              ? 'opencode'
+                              : 'gemini'
+                        )
                       }
                       disabled={controlsBusy}
                     >
-                      <option value="auto">Auto (xdotool or ydotool)</option>
-                      <option value="xdotool">xdotool (X11)</option>
-                      <option value="ydotool">ydotool (Wayland)</option>
-                      <option value="fixture">Fixture (tests)</option>
-                    </select>
-                    <Icon name="chevronDown" size={14} className="select-caret" />
+                      <Icon name="plug" size={14} />
+                      Set up {providerLabel}
+                    </button>
+                  ) : null}
+                </label>
+
+                <details className="advanced-details">
+                  <summary>Advanced controls</summary>
+                  <div className="advanced-body">
+                    <label className="field">
+                      <span>Action driver</span>
+                      <div className="select-wrap">
+                        <select
+                          data-testid="driver-select"
+                          value={driverSetting}
+                          onChange={(event) =>
+                            setDriverSetting(event.target.value as Settings['driver'])
+                          }
+                          disabled={controlsBusy}
+                        >
+                          <option value="auto">Auto (xdotool or ydotool)</option>
+                          <option value="xdotool">xdotool (X11)</option>
+                          <option value="ydotool">ydotool (Wayland)</option>
+                          <option value="fixture">Fixture (tests)</option>
+                        </select>
+                        <Icon name="chevronDown" size={14} className="select-caret" />
+                      </div>
+                      <small>
+                        Auto uses xdotool on X11 and ydotool on Wayland. Fixture simulates actions
+                        for tests.
+                      </small>
+                    </label>
+
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={overlayEnabled}
+                        onChange={(event) => setOverlayEnabled(event.target.checked)}
+                      />
+                      <span>Allow overlay highlights</span>
+                    </label>
+
+                    <label className="field field-inline">
+                      <span>Session timer (minutes)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={480}
+                        value={budgetMinutes}
+                        onChange={(event) =>
+                          setBudgetMinutes(
+                            Math.max(1, Math.min(480, Number(event.target.value) || 1))
+                          )
+                        }
+                      />
+                    </label>
                   </div>
-                  <small>
-                    xdotool drives real X11 input, ydotool drives Wayland input, and Fixture mode
-                    simulates actions for CI.
-                  </small>
-                </label>
-
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={overlayEnabled}
-                    onChange={(event) => setOverlayEnabled(event.target.checked)}
-                  />
-                  <span>Allow overlay highlights</span>
-                </label>
-
-                <label className="field field-inline">
-                  <span>Mock budget (minutes)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={480}
-                    value={budgetMinutes}
-                    onChange={(event) =>
-                      setBudgetMinutes(
-                        Math.max(1, Math.min(480, Number(event.target.value) || 1))
-                      )
-                    }
-                  />
-                </label>
-
-                <button
-                  type="button"
-                  className="button button-quiet full-width"
-                  data-testid="driver-smoke"
-                  onClick={() => void driverSmoke()}
-                  disabled={running}
-                >
-                  <Icon name="terminal" size={16} />
-                  Driver smoke test
-                </button>
-                <p className="field-note">
-                  Moves the cursor and types into the scratch field to check the selected driver.
-                </p>
+                </details>
               </section>
 
               <section className="sidebar-group capture-group" aria-label="Live capture">
                 <div className="group-head">
-                  <h3>Live capture</h3>
-                  <span className="group-badge">{captureFrame?.mode ?? 'off'}</span>
+                  <h3>Screen preview</h3>
+                  <span className={`group-badge ${captureOn ? 'badge-ok' : ''}`}>
+                    {captureOn ? 'live' : 'off'}
+                  </span>
                 </div>
                 <div className={`capture-frame ${captureOn ? 'is-live' : ''}`}>
                   {captureFrame ? (
@@ -2093,7 +2217,7 @@ export default function App() {
                   ) : (
                     <div className="capture-empty">
                       <Icon name="camera" size={24} />
-                      <span>Start capture to see the desktop preview.</span>
+                      <span>Preview appears here when capture starts.</span>
                     </div>
                   )}
                 </div>
@@ -2103,7 +2227,7 @@ export default function App() {
                       ? `${captureFrame.sourceName} · ${captureFrame.width}×${captureFrame.height}`
                       : captureOn
                         ? 'Waiting for the first frame…'
-                        : 'No capture yet'}
+                        : 'Off — starts when you run a task'}
                   </span>
                   <span className="capture-mode-label">
                     <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span> capture
@@ -2152,13 +2276,13 @@ export default function App() {
                   </button>
                 </div>
                 <p className="field-note">
-                  Continuous preview. Raw frames are never written to disk.
+                  Frames stay local and are never written to disk.
                 </p>
               </section>
 
               <section className="sidebar-group" aria-label="Scratch field">
                 <div className="group-head">
-                  <h3>Scratch field</h3>
+                  <h3>Practice field</h3>
                   <span className="group-badge">safe target</span>
                 </div>
                 <label className="field">
@@ -2169,10 +2293,23 @@ export default function App() {
                     value={scratch}
                     onChange={(event) => updateScratch(event.target.value)}
                     rows={4}
-                    placeholder="The driver smoke test and scripted note type here."
+                    placeholder="Typed notes and tests land here."
                   />
-                  <small>The driver smoke test and typed notes land in this field.</small>
+                  <small>Lumen can safely type here. Try asking it to type into the scratch field.</small>
                 </label>
+                <button
+                  type="button"
+                  className="button button-quiet full-width"
+                  data-testid="driver-smoke"
+                  onClick={() => void driverSmoke()}
+                  disabled={running}
+                >
+                  <Icon name="terminal" size={16} />
+                  Driver smoke test
+                </button>
+                <p className="field-note">
+                  Checks the action driver by typing into the scratch field.
+                </p>
               </section>
 
               <div className="sidebar-note">
@@ -2190,11 +2327,15 @@ export default function App() {
                   <span className="section-label">Plan a session</span>
                   <h1>What should Lumen do?</h1>
                   <p className="workspace-lead">
-                    Describe one task in plain language. Lumen observes the desktop, drafts a
-                    semantic plan, pauses for approval on send or delete, then verifies each step.
+                    Describe one task in plain language. Lumen looks at your screen, makes a
+                    short plan, asks before risky actions, and verifies each step.
                   </p>
                 </div>
-                <div className="planner-chip" aria-label="Selected planner">
+                <div
+                  className={`planner-chip ${plannerReady ? 'is-ready' : 'needs-setup'}`}
+                  role="group"
+                  aria-label="Selected planner"
+                >
                   <span className="planner-chip-icon">
                     <Icon
                       name={
@@ -2204,11 +2345,90 @@ export default function App() {
                     />
                   </span>
                   <div>
-                    <span className="planner-chip-label">Planner</span>
+                    <span className="planner-chip-label">
+                      {plannerReady ? 'Planner ready' : 'Planner needs setup'}
+                    </span>
                     <strong>{providerLabel}</strong>
                   </div>
+                  <button
+                    type="button"
+                    className="button button-quiet button-small planner-chip-action"
+                    onClick={() => openSettingsForKey(provider === 'custom' ? 'custom' : provider === 'opencode' ? 'opencode' : 'gemini')}
+                    disabled={controlsBusy}
+                  >
+                    Change
+                  </button>
                 </div>
               </header>
+
+              {needsPlannerSetup ? (
+                <section className="setup-card" data-testid="setup-guide" aria-label="Quick setup">
+                  <span className="setup-icon">
+                    <Icon
+                      name={
+                        provider === 'gemini'
+                          ? 'spark'
+                          : provider === 'opencode'
+                            ? 'terminal'
+                            : 'plug'
+                      }
+                      size={20}
+                    />
+                  </span>
+                  <div className="setup-copy">
+                    <span className="section-label">Quick setup</span>
+                    <h2>
+                      {provider === 'gemini'
+                        ? 'Add a Gemini key to start'
+                        : provider === 'opencode'
+                          ? 'Add an OpenCode key to start'
+                          : 'Add a custom provider to start'}
+                    </h2>
+                    <p>
+                      {provider === 'gemini'
+                        ? 'Lumen needs a planner to turn your request into steps. Paste a Gemini API key in Settings (or set GEMINI_API_KEY) — it stays on this computer. Or try the offline demo first.'
+                        : provider === 'opencode'
+                          ? 'Paste an OpenCode API key in Settings (or set OPENCODE_API_KEY) to plan with OpenCode Console. Or try the offline demo first.'
+                          : 'Add a compatible endpoint profile in Settings with its base URL, model, and key. Or try the offline demo first.'}
+                    </p>
+                  </div>
+                  <div className="setup-actions">
+                    <button
+                      type="button"
+                      className="button primary"
+                      data-testid="setup-open-settings"
+                      onClick={() =>
+                        openSettingsForKey(
+                          provider === 'custom'
+                            ? 'custom'
+                            : provider === 'opencode'
+                              ? 'opencode'
+                              : 'gemini'
+                        )
+                      }
+                    >
+                      <Icon name="plug" size={16} />
+                      {provider === 'gemini'
+                        ? 'Add Gemini key'
+                        : provider === 'opencode'
+                          ? 'Add OpenCode key'
+                          : 'Add custom provider'}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      data-testid="setup-try-offline"
+                      onClick={() => {
+                        setProvider('scripted');
+                        addLog('info', 'Offline demo mode selected.');
+                      }}
+                    >
+                      <Icon name="terminal" size={16} />
+                      Try offline demo
+                    </button>
+                  </div>
+                </section>
+              ) : null}
 
               <form
                 className="composer"
@@ -2217,40 +2437,93 @@ export default function App() {
                   void runPlan();
                 }}
               >
-                <label className="composer-label" htmlFor="request-input">
-                  Task
-                </label>
+                <div className="composer-label-row">
+                  <label className="composer-label" htmlFor="request-input">
+                    Task
+                  </label>
+                  <span className="kbd-hint">
+                    <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> to run
+                  </span>
+                </div>
                 <textarea
+                  ref={requestInputRef}
                   id="request-input"
                   data-testid="request-input"
                   className="composer-input"
                   value={request}
                   onChange={(event) => setRequest(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault();
+                      if (canRun && !missingRequest) void runPlan();
+                    }
+                  }}
                   rows={3}
                   placeholder='e.g. Click OK, or type "hello" into the scratch field'
                   disabled={running}
                 />
+                {!scriptedMode && !request.trim() && !running ? (
+                  <div className="suggestion-row" aria-label="Example tasks">
+                    <span className="suggestion-label">Try</span>
+                    {TASK_SUGGESTIONS.map((suggestion) => (
+                      <button
+                        key={suggestion.id}
+                        type="button"
+                        className="suggestion-chip"
+                        data-testid={`task-suggestion-${suggestion.id}`}
+                        onClick={() => {
+                          setRequest(suggestion.prompt);
+                          requestInputRef.current?.focus();
+                        }}
+                      >
+                        {suggestion.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="composer-helper">
                   <p>{requestHelper}</p>
-                  {provider === 'gemini' && !apiKey ? (
-                    <p className="helper-warn">
-                      Gemini uses the key saved in Settings (or a GEMINI_API_KEY environment
-                      variable).
+                  {provider === 'gemini' && !apiKey.trim() ? (
+                    <p className="helper-warn helper-action">
+                      <span>Gemini needs an API key (or GEMINI_API_KEY).</span>
+                      <button
+                        type="button"
+                        className="inline-action"
+                        data-testid="composer-open-settings"
+                        onClick={() => openSettingsForKey('gemini')}
+                      >
+                        Open Settings
+                      </button>
                     </p>
                   ) : null}
-                  {provider === 'opencode' && !opencodeApiKey ? (
-                    <p className="helper-warn">
-                      OpenCode uses the key saved in Settings (or an OPENCODE_API_KEY environment
-                      variable).
+                  {provider === 'opencode' && !opencodeApiKey.trim() ? (
+                    <p className="helper-warn helper-action">
+                      <span>OpenCode needs an API key (or OPENCODE_API_KEY).</span>
+                      <button
+                        type="button"
+                        className="inline-action"
+                        data-testid="composer-open-settings"
+                        onClick={() => openSettingsForKey('opencode')}
+                      >
+                        Open Settings
+                      </button>
                     </p>
                   ) : null}
                   {provider === 'custom' && !selectedCustomProfile ? (
-                    <p className="helper-warn">
-                      Select or add a custom provider profile in Settings.
+                    <p className="helper-warn helper-action">
+                      <span>Select or add a custom provider profile in Settings.</span>
+                      <button
+                        type="button"
+                        className="inline-action"
+                        data-testid="composer-open-settings"
+                        onClick={() => openSettingsForKey('custom')}
+                      >
+                        Open Settings
+                      </button>
                     </p>
                   ) : null}
                   {missingRequest ? (
-                    <p className="helper-warn">Enter a request to enable Plan &amp; run.</p>
+                    <p className="helper-warn">Describe a task first, or pick an example.</p>
                   ) : null}
                 </div>
                 <div className="composer-actions">
@@ -2261,7 +2534,7 @@ export default function App() {
                     disabled={!canRun || missingRequest}
                   >
                     <Icon name="play" size={17} />
-                    {running && session.status === 'planning' ? 'Planning…' : 'Plan & run'}
+                    {primaryActionLabel}
                   </button>
                   <button
                     type="button"
@@ -2308,8 +2581,8 @@ export default function App() {
                     <div>
                       <h2>Voice steering</h2>
                       <p>
-                        Hold to talk or use Continuous. Gemini Live transcribes speech, then the
-                        spoken request follows the same observe → plan → approval → execute path.
+                        Speak a request with Gemini Live. It follows the same plan and approval
+                        flow.
                       </p>
                     </div>
                   </div>
@@ -2356,7 +2629,7 @@ export default function App() {
                   </button>
                   <span className="voice-shortcut-note">
                     <Icon name="shield" size={13} />
-                    Microphone audio streams to Gemini Live 1 only while voice is active.
+                    Audio streams to Gemini Live only while active.
                   </span>
                 </div>
                 {voiceError ? (
@@ -2502,12 +2775,7 @@ export default function App() {
                     <p className="observation-notice">{observation.notice}</p>
                   ) : null}
                 </section>
-              ) : (
-                <div className="observation-placeholder">
-                  <Icon name="eye" size={18} />
-                  <span>Observation details appear here after the first run starts.</span>
-                </div>
-              )}
+              ) : null}
 
               {session.error ? (
                 <div className="error-panel" data-testid="error" role="alert">
@@ -2517,10 +2785,59 @@ export default function App() {
                   <div>
                     <strong>{session.error}</strong>
                     <p>
-                      Check the transcript or settings, adjust the request, then press Plan &amp;
-                      run to try again.
+                      Check the transcript or settings, adjust the request, then press the main
+                      button to try again.
+                    </p>
+                    {provider !== 'scripted' &&
+                    /key|provider|profile|model|base url|settings/i.test(session.error) ? (
+                      <div className="error-actions">
+                        <button
+                          type="button"
+                          className="button button-quiet button-small"
+                          data-testid="error-open-settings"
+                          onClick={() =>
+                            openSettingsForKey(
+                              provider === 'custom'
+                                ? 'custom'
+                                : provider === 'opencode'
+                                  ? 'opencode'
+                                  : 'gemini'
+                            )
+                          }
+                        >
+                          <Icon name="sliders" size={14} />
+                          Open Settings
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {shouldOfferDrive ? (
+                <div className="next-step-banner" data-testid="drive-cta">
+                  <span className="next-step-icon">
+                    <Icon name="play" size={17} />
+                  </span>
+                  <div className="next-step-copy">
+                    <strong>Plan ready — nothing was clicked yet.</strong>
+                    <p>
+                      {session.mode === 'read-only'
+                        ? 'Read-only mode looked at your screen and made a plan.'
+                        : 'Dry run checked the targets without sending any input.'}{' '}
+                      Switch to Drive to let Lumen carry it out. Send and delete still ask first.
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    className="button primary"
+                    data-testid="run-in-drive"
+                    onClick={runAgainInDrive}
+                    disabled={!canRun}
+                  >
+                    <Icon name="play" size={15} />
+                    Run in Drive
+                  </button>
                 </div>
               ) : null}
 
@@ -2651,8 +2968,8 @@ export default function App() {
                       </span>
                       <h3>No plan yet</h3>
                       <p>
-                        Describe a task above and press <strong>Plan &amp; run</strong>. Lumen will
-                        observe the desktop first and show exactly what it intends to do.
+                        Describe a task above and press the main button, or pick an example. Lumen
+                        will look at the desktop first and show exactly what it intends to do.
                       </p>
                       {scriptedMode ? (
                         <p className="empty-hint">
@@ -2717,10 +3034,10 @@ export default function App() {
             <header className="settings-head">
               <div>
                 <span className="section-label">Settings</span>
-                <h1>Planners, keys, and updates</h1>
+                <h1>Set up Lumen</h1>
                 <p className="workspace-lead">
-                  Everything here stays on this machine. Keys and profiles live in the local
-                  settings file and are never logged.
+                  Add a planner key and adjust how Lumen behaves. Everything stays on this
+                  computer and is never logged.
                 </p>
               </div>
               <div className="settings-status-group">
@@ -2732,9 +3049,11 @@ export default function App() {
                   className={`settings-save-status ${
                     settingsSaveState === 'error'
                       ? 'is-error'
-                      : settingsSaveState === 'saved'
-                        ? 'is-success'
-                        : ''
+                      : settingsDirty
+                        ? 'is-dirty'
+                        : settingsSaveState === 'saved'
+                          ? 'is-success'
+                          : ''
                   }`}
                   data-testid="settings-save-status"
                   role="status"
@@ -2742,11 +3061,13 @@ export default function App() {
                 >
                   {settingsSaveState === 'saving'
                     ? 'Saving settings…'
-                    : settingsSaveState === 'saved'
-                      ? settingsSaveMessage || 'Settings saved.'
-                      : settingsSaveState === 'error'
-                        ? settingsSaveMessage || 'Could not save settings.'
-                        : 'Changes are saved with the Save settings button.'}
+                    : settingsSaveState === 'error'
+                      ? settingsSaveMessage || 'Could not save settings.'
+                      : settingsDirty
+                        ? 'Unsaved changes — click Save settings to apply.'
+                        : settingsSaveState === 'saved'
+                          ? settingsSaveMessage || 'Settings saved.'
+                          : 'All changes saved.'}
                 </span>
               </div>
             </header>
@@ -2766,7 +3087,7 @@ export default function App() {
                 onKeyDown={(event) => handleSettingsTabKeyDown(event, 'providers')}
               >
                 <Icon name="plug" size={16} />
-                Providers
+                Planners &amp; keys
               </button>
               <button
                 ref={updatesTabRef}
@@ -2798,8 +3119,8 @@ export default function App() {
                     <span className="section-label">Built-in planners</span>
                     <h2>Gemini and OpenCode</h2>
                     <p>
-                      Configure the built-in text planners. Gemini 4 Neon is the default; OpenCode
-                      Console uses the documented non-OpenAI default model.
+                      Gemini 4 Neon is the default planner and only needs an API key. OpenCode
+                      Console is an alternative. Choose the active planner in Session.
                     </p>
                   </div>
                   <div className="provider-grid">
@@ -2810,23 +3131,40 @@ export default function App() {
                         </span>
                         <div>
                           <h3>Gemini 4 Neon</h3>
-                          <p>Text-only planner. No OpenAI model or key.</p>
+                          <p>Default text-only planner. No OpenAI model or key.</p>
                         </div>
+                        <span className={`badge ${apiKey.trim() ? 'badge-ok' : ''}`}>
+                          {apiKey.trim() ? 'key saved' : 'needs key'}
+                        </span>
                       </header>
                       <label className="field">
                         <span>Gemini API key</span>
-                        <input
-                          type="password"
-                          data-testid="gemini-key"
-                          value={apiKey}
-                          onChange={(event) => setApiKey(event.target.value)}
-                          placeholder="Only needed for the Gemini planner"
-                          autoComplete="off"
-                          spellCheck={false}
-                        />
+                        <span className="secret-input">
+                          <input
+                            ref={geminiKeyRef}
+                            type={showGeminiKey ? 'text' : 'password'}
+                            data-testid="gemini-key"
+                            value={apiKey}
+                            onChange={(event) => setApiKey(event.target.value)}
+                            placeholder="Paste your Gemini API key"
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <button
+                            type="button"
+                            className="icon-button secret-toggle"
+                            data-testid="gemini-key-toggle"
+                            aria-label={showGeminiKey ? 'Hide Gemini API key' : 'Show Gemini API key'}
+                            aria-pressed={showGeminiKey}
+                            title={showGeminiKey ? 'Hide key' : 'Show key'}
+                            onClick={() => setShowGeminiKey((value) => !value)}
+                          >
+                            <Icon name={showGeminiKey ? 'eyeOff' : 'eye'} size={16} />
+                          </button>
+                        </span>
                         <small>
-                          Stored locally in the app&apos;s settings file. Never logged. A
-                          GEMINI_API_KEY environment variable also works.
+                          Stored locally and never logged. GEMINI_API_KEY also works. Click Save
+                          settings to keep changes.
                         </small>
                       </label>
                     </article>
@@ -2839,24 +3177,43 @@ export default function App() {
                         <div>
                           <h3>OpenCode Console</h3>
                           <p>
-                            OpenCode chat completions. Default {DEFAULT_OPENCODE_MODEL}{' '}
+                            Alternative planner. Default model {DEFAULT_OPENCODE_MODEL}{' '}
                             (non-OpenAI).
                           </p>
                         </div>
+                        <span className={`badge ${opencodeApiKey.trim() ? 'badge-ok' : ''}`}>
+                          {opencodeApiKey.trim() ? 'key saved' : 'needs key'}
+                        </span>
                       </header>
                       <label className="field">
                         <span>OpenCode API key</span>
-                        <input
-                          type="password"
-                          data-testid="opencode-key"
-                          value={opencodeApiKey}
-                          onChange={(event) => setOpencodeApiKey(event.target.value)}
-                          placeholder="Only needed for the OpenCode planner"
-                          autoComplete="off"
-                          spellCheck={false}
-                        />
+                        <span className="secret-input">
+                          <input
+                            ref={opencodeKeyRef}
+                            type={showOpencodeKey ? 'text' : 'password'}
+                            data-testid="opencode-key"
+                            value={opencodeApiKey}
+                            onChange={(event) => setOpencodeApiKey(event.target.value)}
+                            placeholder="Paste your OpenCode API key"
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <button
+                            type="button"
+                            className="icon-button secret-toggle"
+                            data-testid="opencode-key-toggle"
+                            aria-label={
+                              showOpencodeKey ? 'Hide OpenCode API key' : 'Show OpenCode API key'
+                            }
+                            aria-pressed={showOpencodeKey}
+                            title={showOpencodeKey ? 'Hide key' : 'Show key'}
+                            onClick={() => setShowOpencodeKey((value) => !value)}
+                          >
+                            <Icon name={showOpencodeKey ? 'eyeOff' : 'eye'} size={16} />
+                          </button>
+                        </span>
                         <small>
-                          Stored locally. Never logged. Sent only as a Bearer token to OpenCode
+                          Stored locally and never logged. Sent only as a Bearer token to OpenCode
                           Console.
                         </small>
                       </label>
@@ -2942,8 +3299,8 @@ export default function App() {
                       <span className="section-label">Custom AI providers</span>
                       <h2>Bring your own endpoint</h2>
                       <p>
-                        Add OpenAI-style chat-completions or Gemini-style generateContent
-                        endpoints. Profiles and keys stay local and are never logged.
+                        Connect any compatible endpoint. Keys and profiles stay local and are never
+                        logged.
                       </p>
                     </div>
                     <button
@@ -3518,8 +3875,8 @@ export default function App() {
               </div>
             )}
             <p className="modal-description" id="approval-description">
-              Nothing runs until you approve. Lumen resolves the step again if needed, executes it,
-              then verifies the result. This is a real input action in Drive mode.
+              Nothing runs until you approve. Lumen resolves the step again if needed, performs the
+              action, then checks that it worked.
             </p>
             <div className="modal-actions">
               <button
@@ -3538,7 +3895,7 @@ export default function App() {
                 onClick={denyPlan}
               >
                 <Icon name="x" size={15} />
-                Deny
+                Don&apos;t run
               </button>
               <button
                 type="button"
@@ -3547,7 +3904,7 @@ export default function App() {
                 onClick={() => void approvePlan()}
               >
                 <Icon name="check" size={16} />
-                Approve
+                Approve &amp; run
               </button>
             </div>
           </div>
