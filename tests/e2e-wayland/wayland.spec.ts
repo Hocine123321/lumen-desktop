@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { Message, sessionBus, type MessageBus } from 'dbus-next';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,6 +37,7 @@ interface SwayNode {
   visible?: boolean;
   focused?: boolean;
   rect?: { x: number; y: number; width: number; height: number };
+  window_properties?: Record<string, unknown>;
   nodes?: SwayNode[];
   floating_nodes?: SwayNode[];
 }
@@ -54,7 +56,11 @@ async function swayWindowNodes(): Promise<SwayNode[]> {
   const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_tree'], { timeout: 3000 });
   const tree = JSON.parse(stdout) as SwayNode;
   return collectSwayNodes([tree], []).filter(
-    (node) => node.type === 'con' && Boolean(node.name)
+    (node) =>
+      node.type === 'con' &&
+      (node.app_id !== undefined ||
+        node.window_properties !== undefined ||
+        Boolean(node.name))
   );
 }
 
@@ -65,6 +71,138 @@ function describeSwayNode(node: SwayNode): string {
   return `${node.name ?? '(unnamed)'} [${node.app_id ?? 'no-app-id'}] ${rect} ${
     node.visible === false ? 'hidden' : 'visible'
   }${node.focused ? ' focused' : ''}`;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+async function dbusCall(
+  bus: MessageBus,
+  destination: string,
+  objectPath: string,
+  iface: string,
+  member: string,
+  signature = '',
+  body: unknown[] = []
+): Promise<unknown[]> {
+  const message = new Message({ destination, path: objectPath, interface: iface, member, signature, body });
+  const reply = await bus.call(message);
+  return reply?.body ?? [];
+}
+
+async function atspiSummary(): Promise<string> {
+  let helper: MessageBus | null = null;
+  let bus: MessageBus | null = null;
+  try {
+    helper = sessionBus();
+    const addressBody = await withTimeout(
+      dbusCall(helper, 'org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress'),
+      1500,
+      'GetAddress'
+    );
+    const address = typeof addressBody[0] === 'string' ? addressBody[0].trim() : '';
+    if (!address) return 'atspi: no accessibility bus address';
+    bus = sessionBus({ busAddress: address });
+    const a11yBus = bus;
+    const rootBody = await withTimeout(
+      dbusCall(
+        a11yBus,
+        'org.a11y.atspi.Registry',
+        '/org/a11y/atspi/accessible/root',
+        'org.a11y.atspi.Accessible',
+        'GetChildren'
+      ),
+      2000,
+      'registry GetChildren'
+    );
+    const apps = Array.isArray(rootBody[0]) ? (rootBody[0] as Array<[string, string]>) : [];
+    const parts: string[] = [];
+    for (const [dest, appPath] of apps.slice(0, 8)) {
+      if (typeof dest !== 'string' || typeof appPath !== 'string') continue;
+      let name = dest;
+      try {
+        const nameBody = await withTimeout(
+          dbusCall(a11yBus, dest, appPath, 'org.freedesktop.DBus.Properties', 'Get', 'ss', [
+            'org.a11y.atspi.Accessible',
+            'Name'
+          ]),
+          1000,
+          'app Name'
+        );
+        const variant = nameBody[0];
+        if (variant && typeof variant === 'object' && 'value' in variant) {
+          const value = (variant as { value: unknown }).value;
+          if (typeof value === 'string' && value) name = value;
+        }
+      } catch {
+        // Keep the bus name as the app label.
+      }
+      try {
+        const kidsBody = await withTimeout(
+          dbusCall(a11yBus, dest, appPath, 'org.a11y.atspi.Accessible', 'GetChildren'),
+          1000,
+          'app GetChildren'
+        );
+        const kids = Array.isArray(kidsBody[0]) ? (kidsBody[0] as Array<[string, string]>) : [];
+        const summaries: string[] = [];
+        for (const [kdest, kpath] of kids.slice(0, 4)) {
+          if (typeof kdest !== 'string' || typeof kpath !== 'string') continue;
+          let role = '?';
+          let kname = '';
+          try {
+            const roleBody = await withTimeout(
+              dbusCall(a11yBus, kdest, kpath, 'org.a11y.atspi.Accessible', 'GetRoleName'),
+              800,
+              'role'
+            );
+            if (typeof roleBody[0] === 'string') role = roleBody[0];
+            const knameBody = await withTimeout(
+              dbusCall(a11yBus, kdest, kpath, 'org.freedesktop.DBus.Properties', 'Get', 'ss', [
+                'org.a11y.atspi.Accessible',
+                'Name'
+              ]),
+              800,
+              'kid Name'
+            );
+            const variant = knameBody[0];
+            if (variant && typeof variant === 'object' && 'value' in variant) {
+              const value = (variant as { value: unknown }).value;
+              if (typeof value === 'string') kname = value;
+            }
+          } catch {
+            // Keep placeholder values for unreadable children.
+          }
+          summaries.push(`${kname || '(unnamed)'}:${role}`);
+        }
+        parts.push(`${name} [${kids.length} kids: ${summaries.join(', ')}]`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        parts.push(`${name} [children failed: ${message}]`);
+      }
+    }
+    return `atspi apps (${apps.length}): ${parts.join(' | ') || '(none)'}`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `atspi: unavailable (${message})`;
+  } finally {
+    try {
+      bus?.disconnect();
+    } catch {
+      // Already disconnected.
+    }
+    try {
+      helper?.disconnect();
+    } catch {
+      // Already disconnected.
+    }
+  }
 }
 
 async function uiDiagnostics(label: string): Promise<string> {
@@ -103,14 +241,66 @@ async function uiDiagnostics(label: string): Promise<string> {
     const message = error instanceof Error ? error.message : String(error);
     lines.push(`toolkit-accessibility: unavailable (${message})`);
   }
+  lines.push(await atspiSummary());
   try {
-    const windows = await swayWindowNodes();
+    const { stdout } = await execFileAsync('swaymsg', ['-t', 'get_workspaces'], {
+      timeout: 3000
+    });
+    const workspaces = JSON.parse(stdout) as Array<{
+      name?: string;
+      layout?: string;
+      visible?: boolean;
+      focused?: boolean;
+    }>;
     lines.push(
-      `sway windows: ${windows.map(describeSwayNode).join(' | ') || '(none)'}`
+      `sway workspaces: ${
+        workspaces
+          .map(
+            (workspace) =>
+              `${workspace.name ?? '?'}(${workspace.layout ?? '?'}${workspace.visible ? ',visible' : ''}${workspace.focused ? ',focused' : ''})`
+          )
+          .join(' | ') || '(none)'
+      }`
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    lines.push(`sway workspaces: unavailable (${message})`);
+  }
+  try {
+    const windows = await swayWindowNodes();
+    lines.push(`sway windows: ${windows.map(describeSwayNode).join(' | ') || '(none)'}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     lines.push(`sway windows: unavailable (${message})`);
+  }
+  try {
+    const electronWindows = await withTimeout(
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map((win) => ({
+          title: win.getTitle(),
+          visible: win.isVisible(),
+          bounds: win.getBounds()
+        }))
+      ),
+      2000,
+      'electron windows'
+    );
+    lines.push(`electron windows: ${JSON.stringify(electronWindows)}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`electron windows: unavailable (${message})`);
+  }
+  try {
+    mkdirSync('test-results-wayland', { recursive: true });
+    const shotPath = 'test-results-wayland/grim-desktop.png';
+    await execFileAsync('grim', [shotPath], { timeout: 5000 });
+    const { stdout } = await execFileAsync('tesseract', [shotPath, 'stdout'], {
+      timeout: 10_000
+    });
+    lines.push(`grim OCR: ${stdout.replace(/\s+/g, ' ').trim().slice(0, 600) || '(none)'}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lines.push(`grim OCR: unavailable (${message})`);
   }
   if (targetChild) {
     const exit = targetChild.exitCode ?? targetChild.signalCode ?? 'running';
