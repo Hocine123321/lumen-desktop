@@ -67,6 +67,14 @@ function manifestPayload(manifest: ManifestLike): string {
   });
 }
 
+const appVersion = (
+  JSON.parse(readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    version: string;
+  }
+).version;
+const appMajor = Number.parseInt(appVersion.split('.')[0] ?? '0', 10);
+const updatedVersion = `${Number.isFinite(appMajor) ? appMajor + 1 : 1}.0.0`;
+
 let server: Server;
 let app: ElectronApplication;
 let page: Page;
@@ -77,8 +85,8 @@ let artifactBytes: Buffer;
 
 test.describe.serial('Lumen signed updates', () => {
   test.beforeAll(async () => {
-    originalBytes = Buffer.from('#!/bin/sh\necho "original Lumen 0.1.0"\n');
-    artifactBytes = Buffer.from('#!/bin/sh\necho "updated Lumen 0.2.0"\n');
+    originalBytes = Buffer.from(`#!/bin/sh\necho "original Lumen ${appVersion}"\n`);
+    artifactBytes = Buffer.from(`#!/bin/sh\necho "updated Lumen ${updatedVersion}"\n`);
     const workDir = mkdtempSync(path.join(tmpdir(), 'lumen-update-e2e-'));
     const userDataDir = mkdtempSync(path.join(tmpdir(), 'lumen-update-user-'));
     targetPath = path.join(workDir, 'Lumen-x86_64.AppImage');
@@ -123,8 +131,8 @@ test.describe.serial('Lumen signed updates', () => {
     const base: ManifestLike = {
       schemaVersion: 1,
       channel: 'stable',
-      version: '0.2.0',
-      tag: 'v0.2.0',
+      version: updatedVersion,
+      tag: `v${updatedVersion}`,
       publishedAt: new Date().toISOString(),
       rolloutPercent: 100,
       rollback: false,
@@ -196,7 +204,9 @@ test.describe.serial('Lumen signed updates', () => {
     await expect(page.getByTestId('update-status')).toContainText('Update available', {
       timeout: 15_000
     });
-    await expect(page.getByTestId('update-message')).toContainText('Update 0.2.0 is available');
+    await expect(page.getByTestId('update-message')).toContainText(
+      `Update ${updatedVersion} is available`
+    );
     await expect(page.getByTestId('update-status')).toContainText('rollout 100%');
     expect(readFileSync(targetPath)).toEqual(originalBytes);
 
@@ -221,7 +231,9 @@ test.describe.serial('Lumen signed updates', () => {
     await expect(page.getByTestId('update-status')).toContainText('Restart required', {
       timeout: 20_000
     });
-    await expect(page.getByTestId('update-message')).toContainText('Update 0.2.0 installed');
+    await expect(page.getByTestId('update-message')).toContainText(
+      `Update ${updatedVersion} installed`
+    );
     expect(readFileSync(targetPath)).toEqual(artifactBytes);
     expect(existsSync(artifactPath)).toBe(true);
     expect(readFileSync(artifactPath)).toEqual(originalBytes);
@@ -231,10 +243,10 @@ test.describe.serial('Lumen signed updates', () => {
       timeout: 15_000
     });
     await expect(page.getByTestId('update-message')).toContainText(
-      'Rolled back from 0.2.0 to 0.1.0'
+      `Rolled back from ${updatedVersion} to ${appVersion}`
     );
     await expect(page.getByTestId('update-status')).toContainText(
-      'Last rollback: 0.2.0 → 0.1.0 (manual rollback)'
+      `Last rollback: ${updatedVersion} → ${appVersion} (manual rollback)`
     );
     expect(readFileSync(targetPath)).toEqual(originalBytes);
     expect(existsSync(artifactPath)).toBe(false);
