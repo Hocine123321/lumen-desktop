@@ -140,11 +140,11 @@ jobs:
           git checkout -B main origin/main
           mkdir -p updates
           cp "/tmp/lumen-${CHANNEL}.json" "updates/${CHANNEL}.json"
-          if git diff --quiet -- "updates/${CHANNEL}.json"; then
+          git add "updates/${CHANNEL}.json"
+          if git diff --cached --quiet -- "updates/${CHANNEL}.json"; then
             echo "Channel feed unchanged for ${CHANNEL}."
             exit 0
           fi
-          git add "updates/${CHANNEL}.json"
           git commit -m "Publish ${CHANNEL} channel ${VERSION}"
           for attempt in 1 2 3; do
             git pull --rebase origin main || exit 1

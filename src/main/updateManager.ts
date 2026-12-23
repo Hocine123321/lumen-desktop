@@ -285,7 +285,10 @@ export class UpdateManager {
       this.healthTimer = setTimeout(() => {
         void this.failHealthCheck('post-update health check timed out');
       }, this.healthTimeoutMs);
-      this.healthMinTimer = setTimeout(() => this.checkHealthComplete(), this.healthMinUptimeMs);
+      this.healthMinTimer = setTimeout(() => {
+        this.healthMinTimer = null;
+        this.checkHealthComplete();
+      }, this.healthMinUptimeMs);
       return { relaunching: false };
     }
     if (pending && this.targetPath && pending.targetPath === this.targetPath && pending.version !== this.currentVersion) {
@@ -712,7 +715,17 @@ export class UpdateManager {
 
   private checkHealthComplete(): void {
     if (this.phase !== 'health-check' || this.healthStartAt === null) return;
-    if (this.now() - this.healthStartAt < this.healthMinUptimeMs) return;
+    const elapsed = this.now() - this.healthStartAt;
+    if (elapsed < this.healthMinUptimeMs) {
+      if (!this.healthMinTimer) {
+        this.healthMinTimer = setTimeout(() => {
+          this.healthMinTimer = null;
+          this.checkHealthComplete();
+        }, Math.max(1, this.healthMinUptimeMs - elapsed));
+        this.healthMinTimer.unref?.();
+      }
+      return;
+    }
     if (!this.windowLoaded || !this.rendererReady) return;
     void this.completeHealth();
   }
