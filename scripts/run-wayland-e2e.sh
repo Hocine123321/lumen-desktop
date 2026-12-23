@@ -9,7 +9,7 @@ export XDG_CONFIG_HOME="$work/config"
 export XDG_SESSION_TYPE=wayland
 export XDG_SESSION_DESKTOP=sway
 export XDG_CURRENT_DESKTOP=sway
-export WLR_BACKENDS=headless
+export WLR_BACKENDS=headless,libinput
 export WLR_LIBINPUT_NO_DEVICES=1
 export WLR_RENDERER=pixman
 export WLR_HEADLESS_OUTPUTS=1
@@ -30,7 +30,7 @@ max_fps=30
 EOF
 
 pids=()
-logs="sway pipewire wireplumber portal portal-wlr ydotoold"
+logs="sway pipewire wireplumber portal portal-wlr ydotoold seatd"
 
 dump_logs() {
   for name in $logs; do
@@ -53,6 +53,9 @@ cleanup() {
   for pid in "${pids[@]:-}"; do
     kill "$pid" 2>/dev/null || true
   done
+  if [ -n "${SUDO:-}" ] || [ "$(id -u)" -eq 0 ]; then
+    $SUDO pkill -x seatd 2>/dev/null || true
+  fi
   wait 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -84,6 +87,42 @@ ensure_alive() {
   done
 }
 
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then
+  SUDO="sudo -n"
+fi
+
+# wlroots only loads the libinput backend when it is listed explicitly, and
+# libinput needs a seat session (seatd) to open input devices as a non-root user.
+SEATD_SOCK_PATH="/run/seatd.sock"
+seatd_bin="$(command -v seatd || true)"
+if [ -z "$seatd_bin" ] && [ -x /usr/sbin/seatd ]; then
+  seatd_bin=/usr/sbin/seatd
+fi
+if [ -n "$seatd_bin" ] && { [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; }; then
+  $SUDO pkill -x seatd >/dev/null 2>&1 || true
+  sleep 0.2
+  $SUDO rm -f "$SEATD_SOCK_PATH" >/dev/null 2>&1 || true
+  $SUDO "$seatd_bin" -u "$(id -un)" -g "$(id -gn)" >"$work/seatd.log" 2>&1 &
+  pids+=("$!")
+  for _ in $(seq 1 50); do
+    if [ -S "$SEATD_SOCK_PATH" ]; then
+      break
+    fi
+    sleep 0.1
+  done
+  if [ ! -S "$SEATD_SOCK_PATH" ]; then
+    echo "seatd did not create $SEATD_SOCK_PATH." >&2
+    dump_logs
+    exit 1
+  fi
+  export SEATD_SOCK="$SEATD_SOCK_PATH"
+  export LIBSEAT_BACKEND=seatd
+else
+  echo "seatd is unavailable; sway will not see input devices." >&2
+  exit 1
+fi
+
 export YDOTOOL_SOCKET="$work/ydotool.sock"
 ydotoold --socket-path "$YDOTOOL_SOCKET" --socket-perm 0666 >"$work/ydotoold.log" 2>&1 &
 pids+=("$!")
@@ -99,8 +138,8 @@ if [ ! -S "$YDOTOOL_SOCKET" ]; then
   exit 1
 fi
 
-# Start ydotoold before sway and make its uinput event node readable so the
-# compositor's libinput backend discovers the virtual pointer at startup.
+# Start ydotoold before sway so the virtual input device exists when the
+# compositor enumerates its libinput devices.
 ydotool_event=""
 for _ in $(seq 1 100); do
   ydotool_event="$(awk -v RS='' '/ydotoold virtual device/ { for (i=1;i<=NF;i++) if ($i ~ /^event[0-9]+$/) { print $i; exit } }' /proc/bus/input/devices 2>/dev/null || true)"
@@ -111,13 +150,11 @@ for _ in $(seq 1 100); do
 done
 if [ -z "$ydotool_event" ] || [ ! -e "/dev/input/$ydotool_event" ]; then
   echo "The ydotoold virtual input device did not appear in /dev/input." >&2
+  id >&2 || true
   cat /proc/bus/input/devices >&2 || true
   ls -l /dev/input >&2 || true
   dump_logs
   exit 1
-fi
-if ! sudo -n chmod 666 "/dev/input/$ydotool_event" 2>/dev/null; then
-  chmod 666 "/dev/input/$ydotool_event" 2>/dev/null || true
 fi
 
 sway -c "$work/sway.conf" -d >"$work/sway.log" 2>&1 &
