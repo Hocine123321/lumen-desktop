@@ -5,6 +5,7 @@ import type {
   DesktopObservation,
   DriverResult,
   LumenApi,
+  OpenCodeModel,
   OverlayState,
   Plan,
   PlanStep,
@@ -35,6 +36,10 @@ const api: LumenApi = {
   driverSmoke: () => ipcRenderer.invoke('driver:smoke') as Promise<DriverResult>,
   planWithGemini: (prompt: string, observation: DesktopObservation) =>
     ipcRenderer.invoke('provider:gemini', { prompt, observation }) as Promise<Plan>,
+  planWithOpenCode: (prompt: string, observation: DesktopObservation) =>
+    ipcRenderer.invoke('provider:opencode', { prompt, observation }) as Promise<Plan>,
+  listOpenCodeModels: (apiKey: string) =>
+    ipcRenderer.invoke('opencode:models', { apiKey }) as Promise<OpenCodeModel[]>,
   updateStatus: () => ipcRenderer.invoke('update:status') as Promise<UpdateState>,
   updateCheck: () => ipcRenderer.invoke('update:check') as Promise<UpdateState>,
   updateInstall: () => ipcRenderer.invoke('update:install') as Promise<UpdateState>,

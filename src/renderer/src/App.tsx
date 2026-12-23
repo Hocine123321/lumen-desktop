@@ -29,11 +29,13 @@ import {
   phaseLabel,
   updateChannelLabel
 } from '../../shared/updates';
+import { DEFAULT_OPENCODE_MODEL } from '../../shared/opencode';
 import type {
   ActionResult,
   CaptureFrame,
   DesktopObservation,
   LogEntry,
+  OpenCodeModel,
   OverlayState,
   Plan,
   PlanStep,
@@ -114,6 +116,12 @@ export default function App() {
   const [provider, setProvider] = useState<ProviderId>('gemini');
   const [driverSetting, setDriverSetting] = useState<Settings['driver']>('auto');
   const [apiKey, setApiKey] = useState('');
+  const [opencodeApiKey, setOpencodeApiKey] = useState('');
+  const [opencodeModel, setOpencodeModel] = useState(DEFAULT_OPENCODE_MODEL);
+  const [opencodeModels, setOpencodeModels] = useState<OpenCodeModel[]>([]);
+  const [opencodeModelsLoading, setOpencodeModelsLoading] = useState(false);
+  const [opencodeModelsMessage, setOpencodeModelsMessage] = useState('');
+  const [opencodeModelsError, setOpencodeModelsError] = useState('');
   const [overlayEnabled, setOverlayEnabled] = useState(true);
   const [budgetMinutes, setBudgetMinutes] = useState(20);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -375,7 +383,7 @@ export default function App() {
     if (runLock.current) return;
     if (!['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status)) return;
     const promptText = (options.promptOverride ?? request).trim();
-    if (provider === 'gemini' && !promptText) {
+    if (provider !== 'scripted' && !promptText) {
       const message = 'Enter a request before planning the desktop session.';
       addLog('error', message);
       dispatch({ type: 'START_LISTENING' });
@@ -424,6 +432,9 @@ export default function App() {
       if (provider === 'gemini') {
         addLog('info', 'Planning with Gemini 4 Neon (text-only)…');
         plan = await window.lumen.planWithGemini(promptText, observed);
+      } else if (provider === 'opencode') {
+        addLog('info', 'Planning with OpenCode Console (text-only)…');
+        plan = await window.lumen.planWithOpenCode(promptText, observed);
       } else {
         addLog(
           'info',
@@ -580,6 +591,8 @@ export default function App() {
       overlayEnabled,
       budgetMinutes,
       geminiApiKey: apiKey,
+      opencodeApiKey,
+      opencodeModel,
       updateChannel,
       autoUpdate
     };
@@ -588,6 +601,8 @@ export default function App() {
       setProvider(saved.provider);
       setDriverSetting(saved.driver);
       setApiKey(saved.geminiApiKey);
+      setOpencodeApiKey(saved.opencodeApiKey);
+      setOpencodeModel(saved.opencodeModel);
       setOverlayEnabled(saved.overlayEnabled);
       setBudgetMinutes(saved.budgetMinutes);
       setUpdateChannel(saved.updateChannel);
@@ -599,6 +614,29 @@ export default function App() {
       );
     } catch (error) {
       addLog('error', `Could not save settings: ${errorMessage(error)}`);
+    }
+  };
+
+  const refreshOpenCodeModels = async (): Promise<void> => {
+    if (opencodeModelsLoading) return;
+    setOpencodeModelsLoading(true);
+    setOpencodeModelsError('');
+    setOpencodeModelsMessage('');
+    try {
+      const models = await window.lumen.listOpenCodeModels(opencodeApiKey);
+      setOpencodeModels(models);
+      setOpencodeModelsMessage(
+        models.length > 0
+          ? `Loaded ${models.length} chat model${models.length === 1 ? '' : 's'} from OpenCode Console.`
+          : 'OpenCode Console returned no chat models for this key.'
+      );
+      addLog('info', `OpenCode models: loaded ${models.length} chat models.`);
+    } catch (error) {
+      const message = errorMessage(error);
+      setOpencodeModelsError(message);
+      addLog('error', `OpenCode models: ${message}`);
+    } finally {
+      setOpencodeModelsLoading(false);
     }
   };
 
@@ -672,6 +710,8 @@ export default function App() {
         setProvider(stored.provider);
         setDriverSetting(stored.driver);
         setApiKey(stored.geminiApiKey);
+        setOpencodeApiKey(stored.opencodeApiKey);
+        setOpencodeModel(stored.opencodeModel);
         setOverlayEnabled(stored.overlayEnabled);
         setBudgetMinutes(stored.budgetMinutes);
         setUpdateChannel(stored.updateChannel);
@@ -785,7 +825,8 @@ export default function App() {
     running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
   const canRun =
     !controlsBusy && ['idle', 'listening', 'done', 'stopped', 'error'].includes(session.status);
-  const missingRequest = provider === 'gemini' && !request.trim();
+  const missingRequest =
+    (provider === 'gemini' || provider === 'opencode') && !request.trim();
   const budgetSeconds = budgetMinutes * 60;
   const budgetExceeded = elapsed >= budgetSeconds;
   const busyLabel = running
@@ -844,7 +885,11 @@ export default function App() {
           <span data-testid="status">{busyLabel}</span>
           <span className="pill">X11 / XWayland</span>
           <span className="pill pill-safe">
-            {provider === 'gemini' ? 'Gemini planner' : 'Scripted tests'}
+            {provider === 'gemini'
+              ? 'Gemini planner'
+              : provider === 'opencode'
+                ? 'OpenCode planner'
+                : 'Scripted tests'}
           </span>
         </div>
       </header>
@@ -898,12 +943,15 @@ export default function App() {
               disabled={controlsBusy}
             >
               <option value="gemini">Gemini 4 Neon (live text planner)</option>
+              <option value="opencode">OpenCode Console (text planner)</option>
               <option value="scripted">Scripted test mode (offline)</option>
             </select>
             <small>
               {provider === 'gemini'
                 ? 'Sends the request and semantic observation to Gemini for a text-only plan. No OpenAI models.'
-                : 'Deterministic plans for tests and demos; no network or API key required.'}
+                : provider === 'opencode'
+                  ? `Sends the request and semantic observation to OpenCode Console chat completions with the saved OpenCode key and model. Default ${DEFAULT_OPENCODE_MODEL} (non-OpenAI).`
+                  : 'Deterministic plans for tests and demos; no network or API key required.'}
             </small>
           </label>
 
@@ -1026,11 +1074,19 @@ export default function App() {
             <small>
               {provider === 'gemini'
                 ? 'Lumen observes the visible desktop, asks Gemini for a semantic plan, then executes and verifies each step.'
-                : 'Scripted test mode uses deterministic plans for the request.'}
+                : provider === 'opencode'
+                  ? 'Lumen observes the visible desktop, asks OpenCode Console for a semantic plan, then executes and verifies each step.'
+                  : 'Scripted test mode uses deterministic plans for the request.'}
             </small>
             {provider === 'gemini' && !apiKey ? (
               <small>
                 Gemini uses the key saved in Settings (or a GEMINI_API_KEY environment variable).
+              </small>
+            ) : null}
+            {provider === 'opencode' && !opencodeApiKey ? (
+              <small>
+                OpenCode uses the key saved in Settings (or an OPENCODE_API_KEY environment
+                variable).
               </small>
             ) : null}
             {missingRequest ? <small>Enter a request to enable Plan &amp; run.</small> : null}
@@ -1431,6 +1487,87 @@ export default function App() {
             />
             <small>Stored locally in the app's settings file. Never logged. No OpenAI key is used.</small>
           </label>
+          {provider === 'opencode' ? (
+            <>
+              <label className="field">
+                <span>OpenCode API key</span>
+                <input
+                  type="password"
+                  data-testid="opencode-key"
+                  value={opencodeApiKey}
+                  onChange={(event) => setOpencodeApiKey(event.target.value)}
+                  placeholder="Only needed for the OpenCode planner"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <small>
+                  Stored locally in the app's settings file. Never logged. Sent only as a Bearer
+                  token to OpenCode Console.
+                </small>
+              </label>
+              <label className="field">
+                <span>OpenCode model ID</span>
+                <input
+                  type="text"
+                  data-testid="opencode-model"
+                  value={opencodeModel}
+                  onChange={(event) => setOpencodeModel(event.target.value)}
+                  placeholder={DEFAULT_OPENCODE_MODEL}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <small>
+                  Default <code>{DEFAULT_OPENCODE_MODEL}</code> (non-OpenAI). Refresh to load the
+                  chat models your OpenCode key can use.
+                </small>
+              </label>
+              <div className="row wrap">
+                <button
+                  className="button"
+                  data-testid="opencode-refresh-models"
+                  onClick={() => void refreshOpenCodeModels()}
+                  disabled={opencodeModelsLoading}
+                >
+                  {opencodeModelsLoading ? 'Refreshing models…' : 'Refresh OpenCode models'}
+                </button>
+                {opencodeModels.length > 0 ? (
+                  <select
+                    data-testid="opencode-model-select"
+                    aria-label="OpenCode model"
+                    value={
+                      opencodeModels.some((model) => model.id === opencodeModel)
+                        ? opencodeModel
+                        : ''
+                    }
+                    onChange={(event) => {
+                      if (event.target.value) setOpencodeModel(event.target.value);
+                    }}
+                    disabled={controlsBusy}
+                  >
+                    <option value="">Choose a loaded model…</option>
+                    {opencodeModels.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.name && model.name !== model.id
+                          ? `${model.name} (${model.id})`
+                          : model.id}
+                        {model.ownedBy ? ` · ${model.ownedBy}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+              </div>
+              {opencodeModelsMessage ? (
+                <small className="muted" data-testid="opencode-models-message">
+                  {opencodeModelsMessage}
+                </small>
+              ) : null}
+              {opencodeModelsError ? (
+                <small className="danger" data-testid="opencode-models-error">
+                  {opencodeModelsError}
+                </small>
+              ) : null}
+            </>
+          ) : null}
 
           <div className="safety-note">
             <strong>Prototype boundary.</strong> No raw frames are written to disk. Screen capture

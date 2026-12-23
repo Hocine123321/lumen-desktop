@@ -2,6 +2,7 @@ import { app } from 'electron';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { settingsSchema } from '../shared/schemas';
+import { DEFAULT_OPENCODE_MODEL } from '../shared/opencode';
 import type { Settings } from '../shared/types';
 
 export function defaultSettings(): Settings {
@@ -12,6 +13,8 @@ export function defaultSettings(): Settings {
     overlayEnabled: true,
     budgetMinutes: 20,
     geminiApiKey: '',
+    opencodeApiKey: '',
+    opencodeModel: DEFAULT_OPENCODE_MODEL,
     updateChannel: 'stable',
     autoUpdate: true
   };

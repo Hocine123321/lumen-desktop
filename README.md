@@ -1,6 +1,6 @@
 # Lumen
 
-**Lumen** is a Linux desktop control harness: continuous real screen capture, accessibility-first semantic targeting (AT-SPI) with OCR fallback, verified mouse/keyboard actions, approval gates for send/delete, and a live text-only Gemini planner with a scripted test mode. It uses **no OpenAI models**.
+**Lumen** is a Linux desktop control harness: continuous real screen capture, accessibility-first semantic targeting (AT-SPI) with OCR fallback, verified mouse/keyboard actions, approval gates for send/delete, live text-only planners (Gemini 4 Neon and OpenCode Console), and a scripted test mode. It uses **no OpenAI models**.
 
 This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite.
 
@@ -13,7 +13,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - `xdotool` action driver for clicks, typing, keys, and scrolling; fixture driver for deterministic CI tests.
 - Every driver step can be **verified**: screen change, screen text, target text, or window title; unverified steps stop the session with a clear error.
 - Send and delete steps **pause for approval** in Drive mode; read-only and dry-run sessions never execute input.
-- **Live planner:** Gemini 4 Neon (text-only) is the default provider. Lumen sends the request and the semantic desktop observation (no screenshot) to Gemini.
+- **Live planners:** Gemini 4 Neon (text-only) is the default provider; OpenCode Console is selectable with a non-OpenAI default model (`qwen3.8-omni-flash`). Lumen sends the request and the semantic desktop observation (no screenshot) to the selected planner.
 - **Scripted test mode:** keep deterministic plans for tests and offline demos (`LUMEN_PROVIDER=scripted` or the Provider selector).
 - Read-only / dry-run / drive modes; prompt-injection warning; session timer; structured action log; scripted demos and driver smoke test.
 - Push-to-talk placeholder (no microphone or STT yet).
@@ -69,11 +69,11 @@ The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, 
 
 ## Use the live session
 
-1. Open **Settings** in the right panel and paste a Gemini API key, then click **Save settings**. A `GEMINI_API_KEY` environment variable also works.
+1. Open **Settings** in the right panel and paste a Gemini API key and/or an OpenCode API key, then click **Save settings**. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list.
 2. Choose a mode in the left panel. **Read only** observes and highlights; **Dry run** resolves targets and logs actions without sending them; **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
 3. Click **Start capture** to see the continuous live desktop preview.
 4. Describe a task in the request box, for example `Click OK`, or `Type "hello" into the scratch field`, then click **Plan & run**.
-5. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and action log.
+5. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini or OpenCode Console for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and action log.
 6. If a send or delete step needs approval, review the target in the approval modal and choose **Approve** or **Deny**.
 7. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Errors stop the session and stay visible until the next run.
 
@@ -96,6 +96,16 @@ For fixture-only runs, also set `LUMEN_CAPTURE=fixture` and `LUMEN_DRIVER=fixtur
 Gemini 4 Neon is the default Provider. Lumen sends the request text plus a compact semantic observation (active window, accessibility/OCR capability status, and visible target roles/labels from other apps plus the scratch field) to `gemini-4-neon` and expects strict JSON. No screenshot is uploaded and no OpenAI model or key is used. Screen text is treated as untrusted data in the planner prompt.
 
 The key is stored in the app's local `settings.json` under the Electron user data folder. It is never written to logs. For a production build, replace this with OS keychain storage.
+
+## OpenCode Console planner
+
+Select **OpenCode Console (text planner)** in the Provider selector. Save an OpenCode API key in Settings (or set `OPENCODE_API_KEY`) and use the documented non-OpenAI default model `qwen3.8-omni-flash`, or enter another OpenCode chat model ID. No OpenAI model or key is used.
+
+- **Refresh models** calls `GET https://opencode.ai/inference/v1/models` with the OpenCode key as a Bearer token, keeps chat models (including entries without a `type`), skips embedding/image/video/transcription/speech/decision models, deduplicates and sorts them, and shows up to 500. A missing key, HTTP failure, or malformed list is reported inline.
+- Planning sends the same request and semantic observation prompt to `POST https://opencode.ai/inference/openai/v1/chat/completions` with `{ model, messages: [{ role: "user", content }], temperature: 0.1, stream: false }`, accepts plain, fenced, or embedded JSON, and validates it with the same generated-plan schema as Gemini. Plans use `opencode-` ids.
+- Missing keys, rejected keys (401), workspace/permission failures (403), rejected model IDs (400/404), other HTTP failures, empty responses, and invalid JSON/schema output are shown as clear errors.
+
+The OpenCode key is stored locally in `settings.json` and is never logged.
 
 ## Signed releases, channels, and auto-updates
 
@@ -165,7 +175,7 @@ GitHub Actions:
 - Verification is bounded (screen diff, OCR text, window title); actions that produce no visible change can be reported as unverified.
 - Send/delete approval is a per-plan gate before execution; there is no per-step re-approval yet.
 - Voice is a UI placeholder; no microphone, STT, TTS, or live Gemini Live audio.
-- No OpenAI models or packages. Gemini 4 Neon is the only live planner.
+- No OpenAI models or packages. Gemini 4 Neon and OpenCode Console are the live planners.
 - AppImage self-update is supported; deb builds download and verify the package but rely on the system package manager to install it.
 - Without `LUMEN_SIGNING_PRIVATE_KEY`, workflows sign with an ephemeral per-run Ed25519 key whose public key is published with that release; set the secret for a persistent signer and optional public-key pinning (`LUMEN_UPDATE_PINNED_PUBLIC_KEY`).
 - No Snap/Flatpak/rpm, no enterprise SSO/DLP/audit export, no delta updates.
@@ -185,7 +195,7 @@ GitHub Actions:
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI and CSS.
-- `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, Gemini adapter, AT-SPI role mapping.
+- `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, AT-SPI role mapping.
 - `tests/unit/` — Vitest unit tests (desktop session, update manager, release signing scripts, policy, state machine, providers, helpers).
 - `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, signed update install/rollback flow).
 - `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real capture, OCR + xdotool actions, scratch typing).

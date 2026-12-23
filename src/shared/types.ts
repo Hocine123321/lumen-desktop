@@ -1,4 +1,4 @@
-export type ProviderId = 'scripted' | 'gemini';
+export type ProviderId = 'scripted' | 'gemini' | 'opencode';
 export type SessionMode = 'read-only' | 'dry-run' | 'drive';
 export type SessionStatus =
   | 'idle'
@@ -208,6 +208,12 @@ export interface UpdatePreferences {
   autoUpdate: boolean;
 }
 
+export interface OpenCodeModel {
+  id: string;
+  name?: string;
+  ownedBy?: string;
+}
+
 export interface Settings {
   provider: ProviderId;
   mode: SessionMode;
@@ -215,6 +221,8 @@ export interface Settings {
   overlayEnabled: boolean;
   budgetMinutes: number;
   geminiApiKey: string;
+  opencodeApiKey: string;
+  opencodeModel: string;
   updateChannel: UpdateChannel;
   autoUpdate: boolean;
 }
@@ -287,6 +295,8 @@ export interface LumenApi {
   executeAction(step: PlanStep): Promise<ActionResult>;
   driverSmoke(): Promise<DriverResult>;
   planWithGemini(prompt: string, observation: DesktopObservation): Promise<Plan>;
+  planWithOpenCode(prompt: string, observation: DesktopObservation): Promise<Plan>;
+  listOpenCodeModels(apiKey: string): Promise<OpenCodeModel[]>;
   updateStatus(): Promise<UpdateState>;
   updateCheck(): Promise<UpdateState>;
   updateInstall(): Promise<UpdateState>;

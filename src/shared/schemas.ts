@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_OPENCODE_MODEL } from './opencode';
 
 export const rectSchema = z.object({
   x: z.number(),
@@ -88,12 +89,14 @@ export const overlayStateSchema = z.object({
 });
 
 export const settingsSchema = z.object({
-  provider: z.enum(['scripted', 'gemini']),
+  provider: z.enum(['scripted', 'gemini', 'opencode']),
   mode: z.enum(['read-only', 'dry-run', 'drive']),
   driver: z.enum(['auto', 'xdotool', 'fixture']),
   overlayEnabled: z.boolean(),
   budgetMinutes: z.number().min(1).max(480),
   geminiApiKey: z.string().max(500),
+  opencodeApiKey: z.string().max(500).optional().default(''),
+  opencodeModel: z.string().max(120).optional().default(DEFAULT_OPENCODE_MODEL),
   updateChannel: z.enum(['stable', 'beta']).optional().default('stable'),
   autoUpdate: z.boolean().optional().default(true)
 });

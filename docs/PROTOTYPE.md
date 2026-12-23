@@ -12,7 +12,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Real `xdotool` clicks, typing, keys, and scrolling; fixture driver for deterministic tests.
 - [x] Post-action verification: screen change, screen text, target text, and window title; failures stop the session.
 - [x] Pause for approval on send/delete in Drive mode; read-only and dry-run skip real input.
-- [x] Live text-only Gemini planner as the default provider; no OpenAI model or key.
+- [x] Live text-only Gemini planner as the default provider and OpenCode Console as a selectable planner (default non-OpenAI `qwen3.8-omni-flash`, model refresh, clear errors); no OpenAI model or key.
 - [x] Scripted provider retained for tests (`LUMEN_PROVIDER=scripted`): Show me, Type a note, Approval demo, Prompt-injection demo.
 - [x] Special Scratch field target: focus Lumen, type with `xdotool`, verify the DOM value.
 - [x] Clear session, approval, and error states; action log with target source and verification evidence.
@@ -46,7 +46,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 1. Install runtime tools: `sudo apt install xdotool tesseract-ocr at-spi2-core`.
 2. Download the AppImage and `.deb` from the workflow run (or run from source).
 3. Install/run on an X11 or XWayland session. Confirm the window opens and the topbar says **X11 / XWayland**.
-4. Save a Gemini API key in Settings (or set `GEMINI_API_KEY`), choose **Drive**, and click **Start capture**. Confirm a live screen preview appears and updates.
+4. Save a Gemini or OpenCode API key in Settings (or set `GEMINI_API_KEY` / `OPENCODE_API_KEY`), choose **Drive**, and click **Start capture**. Confirm a live screen preview appears and updates.
 5. Ask `Click OK` against a visible button in another app and click **Plan & run**. Confirm Lumen shows the observation, plan, resolved target/source, executes the click, and reports verification.
 6. Ask `Click Send` against a visible Send button. Confirm the approval modal appears, shows the resolved target, and only clicks after **Approve**.
 7. Ask `Type "hello" into the scratch field`. Confirm the scratch field receives the typed text and the log reports the DOM verification.
@@ -54,7 +54,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 9. Press **Stop session**, then start another run and press **Esc** twice quickly. Confirm the session stops.
 10. Save settings, restart the app, and confirm provider/mode/driver settings reload.
 11. Switch the Provider to **Scripted test mode** and run the four scripted demos and the driver smoke test offline. Confirm no API key is needed.
-12. With no key configured, click **Plan & run** in Gemini mode and confirm the clear error state mentions the missing Gemini key.
+12. With no key configured, click **Plan & run** in Gemini or OpenCode mode and confirm the clear error state mentions the missing key; in OpenCode mode confirm **Refresh OpenCode models** shows the missing-key error inline.
 13. Open **Updates**, choose stable or beta in Settings and save, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
 
 ## Known limitations to carry into Plan 2

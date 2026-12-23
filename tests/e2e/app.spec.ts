@@ -19,7 +19,8 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
         LUMEN_DISABLE_GLOBAL_SHORTCUTS: '1',
         LUMEN_UPDATE_DISABLED: '1',
         LUMEN_USER_DATA_DIR: mkdtempSync(path.join(tmpdir(), 'lumen-e2e-')),
-        GEMINI_API_KEY: ''
+        GEMINI_API_KEY: '',
+        OPENCODE_API_KEY: ''
       }
     });
     page = await app.firstWindow();
@@ -120,5 +121,28 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     await expect(page.getByTestId('error')).toContainText('Gemini API key is required');
     await expect(page.getByTestId('status')).toHaveText('error');
     await expect(page.getByTestId('action-log')).toContainText('Gemini API key is required');
+  });
+
+  test('shows clear errors when the OpenCode provider has no key', async () => {
+    await page.getByTestId('provider-select').selectOption('opencode');
+    await expect(page.getByTestId('opencode-key')).toBeVisible();
+    await page.getByTestId('opencode-key').fill('');
+    await page.getByTestId('opencode-model').fill('qwen3.8-omni-flash');
+    await page.getByTestId('save-settings').click();
+    await expect(page.getByTestId('action-log')).toContainText('Settings saved.');
+    await page.getByTestId('provider-select').selectOption('opencode');
+
+    await page.getByTestId('opencode-refresh-models').click();
+    await expect(page.getByTestId('opencode-models-error')).toContainText(
+      'OpenCode API key is required to refresh models.'
+    );
+
+    await page.getByTestId('request-input').fill('Click OK');
+    await page.getByTestId('plan-run').click();
+    await expect(page.getByTestId('error')).toContainText('OpenCode API key is required');
+    await expect(page.getByTestId('status')).toHaveText('error');
+    await expect(page.getByTestId('action-log')).toContainText(
+      'OpenCode API key is required for the live provider.'
+    );
   });
 });

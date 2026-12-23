@@ -17,6 +17,7 @@ import {
 } from '../shared/schemas';
 import type { DesktopObservation, Settings } from '../shared/types';
 import { requestGeminiPlan } from '../shared/geminiProvider';
+import { listOpenCodeModels, requestOpenCodePlan } from '../shared/opencodeProvider';
 import { DEFAULT_UPDATE_FEED_BASE } from '../shared/updates';
 import { ActionExecutor } from './actions';
 import { closeAccessibility } from './accessibility';
@@ -64,7 +65,7 @@ function isFixtureCapture(): boolean {
 
 function applyEnvOverrides(settings: Settings): Settings {
   const provider = process.env.LUMEN_PROVIDER;
-  if (provider === 'scripted' || provider === 'gemini') {
+  if (provider === 'scripted' || provider === 'gemini' || provider === 'opencode') {
     return { ...settings, provider };
   }
   return settings;
@@ -266,6 +267,23 @@ function registerIpc(): void {
     const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
     const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
     return requestGeminiPlan({ apiKey, prompt, observation });
+  });
+
+  ipcMain.handle('provider:opencode', async (_event, input: unknown) => {
+    const record = (input ?? {}) as { prompt?: unknown; observation?: unknown };
+    const prompt = typeof record.prompt === 'string' ? record.prompt : '';
+    const observation: DesktopObservation = desktopObservationSchema.parse(record.observation);
+    const apiKey = currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
+    const model = currentSettings.opencodeModel;
+    return requestOpenCodePlan({ apiKey, prompt, observation, model });
+  });
+
+  ipcMain.handle('opencode:models', async (_event, input: unknown) => {
+    const record = (input ?? {}) as { apiKey?: unknown };
+    const supplied = typeof record.apiKey === 'string' ? record.apiKey.trim() : '';
+    const apiKey =
+      supplied || currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
+    return listOpenCodeModels({ apiKey });
   });
 
   ipcMain.handle('update:status', async () => {
