@@ -16,6 +16,7 @@ const execFileAsync = promisify(execFile);
 let app: ElectronApplication;
 let page: Page;
 let targetScript = '';
+let atspiScript = '';
 const children: ChildProcess[] = [];
 
 function wait(ms: number): Promise<void> {
@@ -64,19 +65,10 @@ function spawnTarget(): { child: ChildProcess; exit: Promise<number | null> } {
   return { child, exit: childExit(child) };
 }
 
-function spawnZenityTarget(): { child: ChildProcess; exit: Promise<number | null> } {
-  const child = spawn(
-    'zenity',
-    [
-      '--info',
-      '--title=Lumen AT-SPI target',
-      '--text=Lumen AT-SPI target',
-      '--ok-label=OK',
-      '--width=360',
-      '--height=160'
-    ],
-    { stdio: 'ignore', env: { ...process.env } }
-  );
+function spawnAtspiTarget(): { child: ChildProcess; exit: Promise<number | null> } {
+  const env = { ...process.env };
+  delete env.NO_AT_BRIDGE;
+  const child = spawn('python3', [atspiScript], { stdio: 'ignore', env });
   children.push(child);
   return { child, exit: childExit(child) };
 }
@@ -118,16 +110,16 @@ async function openTargetWindow(): Promise<{
   return { child, exit };
 }
 
-async function openZenityTarget(): Promise<{
+async function openAtspiTarget(): Promise<{
   child: ChildProcess;
   exit: Promise<number | null>;
 }> {
-  const { child, exit } = spawnZenityTarget();
+  const { child, exit } = spawnAtspiTarget();
   const id = await findWindowByTitle('Lumen AT-SPI target');
   await xdotool(['windowmove', id, '20', '20']);
   await xdotool(['windowraise', id]).catch(() => undefined);
   await xdotool(['windowactivate', id]).catch(() => undefined);
-  await wait(1200);
+  await wait(2000);
   return { child, exit };
 }
 
@@ -209,6 +201,37 @@ test.describe.serial('Lumen real X11 session', () => {
         '    tk.Button(row, text=text, font=("DejaVu Sans", 16, "bold"), width=7, command=lambda c=code: choose(c)).pack(side="left", padx=6)',
         'root.mainloop()',
         'sys.exit(result[0])',
+        ''
+      ].join('\n')
+    );
+
+    atspiScript = path.join(tmpdir(), `lumen-atspi-target-${process.pid}.py`);
+    writeFileSync(
+      atspiScript,
+      [
+        'import gi',
+        'gi.require_version("Gtk", "3.0")',
+        'from gi.repository import Gtk',
+        '',
+        'class AtspiTarget(Gtk.Window):',
+        '    def __init__(self):',
+        '        super().__init__(title="Lumen AT-SPI target")',
+        '        self.set_default_size(360, 160)',
+        '        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)',
+        '        box.set_border_width(24)',
+        '        self.add(box)',
+        '        label = Gtk.Label(label="Lumen AT-SPI target")',
+        '        box.pack_start(label, False, False, 0)',
+        '        button = Gtk.Button(label="OK")',
+        '        button.connect("clicked", self.on_ok)',
+        '        box.pack_start(button, False, False, 0)',
+        '        self.connect("destroy", Gtk.main_quit)',
+        '        self.show_all()',
+        '    def on_ok(self, _button):',
+        '        Gtk.main_quit()',
+        '',
+        'window = AtspiTarget()',
+        'Gtk.main()',
         ''
       ].join('\n')
     );
@@ -361,7 +384,7 @@ test.describe.serial('Lumen real X11 session', () => {
 
   test('clicks a real GTK dialog through the accessibility tree', async () => {
     test.setTimeout(90_000);
-    const { exit } = await openZenityTarget();
+    const { exit } = await openAtspiTarget();
     await page.getByTestId('mode-select').selectOption('drive');
     await page.getByTestId('request-input').fill('Click OK');
     await page.getByTestId('plan-run').click();
