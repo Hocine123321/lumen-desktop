@@ -1,40 +1,40 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "version": "0.26.0",
-  "tag": "v0.26.0",
-  "publishedAt": "2026-12-23T20:35:36.425Z",
+  "version": "0.27.0",
+  "tag": "v0.27.0",
+  "publishedAt": "2026-12-23T21:23:32.708Z",
   "rolloutPercent": 100,
   "rollback": false,
   "notes": "",
-  "artifactPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAzMdnXyCOhgX+if1IASuvVQFGHdI8H3dumLDS5AP/XQg=\n-----END PUBLIC KEY-----\n",
-  "artifactKeyId": "sha256:ee05ab9f116e4508",
+  "artifactPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA1jTP8cZWeZkWjzU7af+wvIqpw/AgQdE0R08x+pDk7lo=\n-----END PUBLIC KEY-----\n",
+  "artifactKeyId": "sha256:9e1f39a701831d4f",
   "artifacts": [
     {
       "name": "Lumen-x86_64.AppImage",
       "kind": "appimage",
       "arch": "x64",
-      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.26.0/Lumen-x86_64.AppImage",
-      "size": 130106597,
-      "sha256": "0d599e4214f263ac32ebf7d9f1e1872f1b8e3f7b41f3af5d408f532bc3716315",
-      "sha512": "c4c85e6a7dc074b171d3deb22c058aa9a8bc47b93b3817757a09c24ee2a8be7563539af2872d6c2f0c9c5de3c7fb2aae4c4fb68e5bad2e2fc33d389b32ce695c",
-      "signature": "qOeKvOXzcHG8m+0BoNWnAzyAAC4+IeUsh8KSqeLjv2g36CkUkp0uiZmkw/zHizPbu52/uTZEc6qAGfNgNNGGCA=="
+      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.27.0/Lumen-x86_64.AppImage",
+      "size": 130106556,
+      "sha256": "77093b48ba4b69673e80531a91cbb6d748ef8cdc7a0d00bab53c7c6e6697cec9",
+      "sha512": "8ec8342fef186246609e3c4c6b3ff7cf522a60a56ac3b4048bccb67dba74f3bb078577a6a3211e326be63e2a3dc217c10b1bd18d1ac745bb41883d44e662e573",
+      "signature": "eKrpfcElPyR3zLmWgFkWRbYwewInb0+B8dm7eQ9kUVAzPlvlmiNzggg0XeZJfYt5beheWOUOfMDLYIg3nQ7hCQ=="
     },
     {
       "name": "lumen_amd64.deb",
       "kind": "deb",
       "arch": "x64",
-      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.26.0/lumen_amd64.deb",
-      "size": 103011328,
-      "sha256": "a5205c26e1c1d3cb7ce82c178edff59c02277c15838ee36e25fabb23cab41f3d",
-      "sha512": "ec08ae71c5fbe55907c3de7d6face3b407085021a59c9edacf48cf4d552ad25586e499ab8911d4bac09358943af7ac5a8b89bf10f8260f9fee2e853e2c0ec416",
-      "signature": "QYPwiXmf8BMeGZiZ/W2KcNuUe8Cx0iNYtTE+axQQjOCmhlMnNDSA7h82jSW39QJiDtZm3/434rXSPTqLFlKrAg=="
+      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.27.0/lumen_amd64.deb",
+      "size": 103015816,
+      "sha256": "80d16ca968b3ba0e93376d9495326a1090b37c69f9442cdc2505a63797da841c",
+      "sha512": "3b0889f4906dee4378ce86dd4c0d03f205ec3fdf54e303edb132de4863e966bd1bae56d4b63b649e3ef7a306da1774bed1138bb2ab7564fa583e07da1d78c636",
+      "signature": "CjLixCP1yEwj5rmQe+umSzk8x1S3y6U/2Goh7FT97c94nfuqOL7KphGcL8XkxwmrjR0mu11/+doefe9R/aTeCQ=="
     }
   ],
   "manifestSignature": {
     "algorithm": "ed25519",
-    "keyId": "sha256:ee05ab9f116e4508",
-    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAzMdnXyCOhgX+if1IASuvVQFGHdI8H3dumLDS5AP/XQg=\n-----END PUBLIC KEY-----\n",
-    "signature": "cAvDG4XPANyMvFJkB/pRVwXVjPfp08t1HzN47YY9NceTcaImyBTDsBcQOq1aqbLkEN25ZPOkxaKgy0l7aBbaBQ=="
+    "keyId": "sha256:9e1f39a701831d4f",
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA1jTP8cZWeZkWjzU7af+wvIqpw/AgQdE0R08x+pDk7lo=\n-----END PUBLIC KEY-----\n",
+    "signature": "9kpvxEI16VuY5b3dX8FsD06VpfZqmVdZDy/T9XBL19L7cL9R5tbzTS274r+wTRCkt36n3kFZOJ3FDL8EyzLZBQ=="
   }
 }
