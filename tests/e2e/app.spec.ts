@@ -270,6 +270,15 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
       expect(mock.requests).toHaveLength(0);
 
       await page.getByTestId('custom-provider-base-url').fill(mock.baseUrl);
+      await expect(page.getByTestId('custom-provider-endpoint-preview')).toContainText(
+        `${mock.baseUrl}/chat/completions`
+      );
+      await page
+        .getByTestId('custom-provider-base-url')
+        .fill(`${mock.baseUrl}/chat/completions`);
+      await expect(page.getByTestId('custom-provider-endpoint-preview')).toContainText(
+        'Full endpoint detected'
+      );
       await page.getByTestId('custom-provider-api-key').fill('custom-secret-key');
       await page.getByTestId('custom-provider-format').selectOption('openai');
       await page.getByTestId('custom-provider-headers').fill('X-Test: local-header');

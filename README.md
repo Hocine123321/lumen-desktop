@@ -122,10 +122,11 @@ The OpenCode key is stored locally in `settings.json` and is never logged.
 
 Open **Settings → Providers → Custom AI providers** to add, edit, delete, and select local planner profiles. Each profile stores a name, base URL, API key, model, request format, and optional headers. Profiles and keys stay in the local `settings.json` file and are never logged. Click **Save settings** to persist profile changes.
 
-- **OpenAI-style chat completions** posts to `<base URL>/chat/completions` with `{ model, messages: [{ role: "user", content }], temperature: 0.1, stream: false }` and uses the API key as a Bearer token unless an `Authorization` header is supplied.
-- **Gemini-style generateContent** posts to `<base URL>/models/<model>:generateContent` with `contents` and `generationConfig.responseMimeType: "application/json"`, and uses the API key as an `x-goog-api-key` header unless that or an `Authorization` header is supplied.
+- **OpenAI-style chat completions** posts to `<base URL>/chat/completions` with `{ model, messages: [{ role: "user", content }], temperature: 0.1, stream: false }` and uses the API key as a Bearer token unless an `Authorization` header is supplied. A base URL that already ends with `/chat/completions` is used as-is instead of appending the path twice.
+- **Gemini-style generateContent** posts to `<base URL>/models/<model>:generateContent` with `contents` and `generationConfig.responseMimeType: "application/json"`, and uses the API key as an `x-goog-api-key` header unless that or an `Authorization` header is supplied. A URL that already ends with `:generateContent` is used as-is.
+- The profile editor shows the exact request URL (`POST …`) it will call as you type, and marks when a full endpoint URL is used as entered.
 - **Test connection** sends a short `Reply with OK.` request and shows a clear success or failure inline. **Use** selects the profile as the Provider, and planning validates the response with the same generated-plan schema and error states as Gemini.
-- Missing or invalid base URLs, model IDs, malformed headers, rejected keys (401), permission failures (403), missing endpoints (404), request failures (400), and other HTTP or response errors are shown as clear messages without logging keys or header values.
+- Missing or invalid base URLs, model IDs, malformed headers, rejected keys (401), permission failures (403), missing endpoints (404, including the URL that was called), request failures (400), and other HTTP or response errors are shown as clear messages without logging keys or header values.
 
 ## Signed releases, channels, and auto-updates
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { requestCustomProviderPlan, testCustomProvider } from '../../src/shared/customProvider';
+import { resolveCustomEndpoint } from '../../src/shared/customProviderEndpoint';
 import {
   headersToLines,
   isValidHeaderName,
@@ -349,7 +350,7 @@ describe('Custom AI provider planner requests', () => {
       "Custom provider denied access (403). Check the profile's permissions."
     );
     await expect(request(404, 'missing')).rejects.toThrow(
-      'Custom provider endpoint was not found (404). Check the base URL and model ID.'
+      'Custom provider endpoint was not found (404): POST https://planner.example.test/v1/chat/completions returned 404. Check the base URL (usually ends in /v1) and model ID. Lumen appends /chat/completions unless the URL already ends with it.'
     );
     await expect(request(400, 'bad request')).rejects.toThrow(
       'Custom provider rejected the request (400). Check the request format, base URL, and model ID.'
@@ -435,6 +436,162 @@ describe('Custom AI provider planner requests', () => {
     ).rejects.toThrow(
       'Could not reach the custom provider. Check the base URL and network connection.'
     );
+  });
+});
+
+describe('Custom provider endpoint resolution', () => {
+  it('appends the request path to an API base URL', () => {
+    expect(
+      resolveCustomEndpoint('https://planner.example.test/v1/', 'openai', 'model-a')
+    ).toEqual({
+      ok: true,
+      endpoint: 'https://planner.example.test/v1/chat/completions',
+      fullEndpoint: false
+    });
+    expect(
+      resolveCustomEndpoint('https://gemini.example.test/v1beta/', 'gemini', 'gemini-test-model')
+    ).toEqual({
+      ok: true,
+      endpoint: 'https://gemini.example.test/v1beta/models/gemini-test-model:generateContent',
+      fullEndpoint: false
+    });
+  });
+
+  it('uses a full OpenAI-style endpoint as-is without doubling the path', () => {
+    expect(
+      resolveCustomEndpoint(
+        'https://router.requesty.ai/v1/chat/completions',
+        'openai',
+        'deepseek/deepseek-v4.1-flash'
+      )
+    ).toEqual({
+      ok: true,
+      endpoint: 'https://router.requesty.ai/v1/chat/completions',
+      fullEndpoint: true
+    });
+    expect(
+      resolveCustomEndpoint(
+        'https://router.requesty.ai/v1/chat/completions/',
+        'openai',
+        'deepseek/deepseek-v4.1-flash'
+      )
+    ).toEqual({
+      ok: true,
+      endpoint: 'https://router.requesty.ai/v1/chat/completions',
+      fullEndpoint: true
+    });
+  });
+
+  it('uses a full Gemini-style endpoint as-is even before a model ID is entered', () => {
+    expect(
+      resolveCustomEndpoint(
+        'https://gemini.example.test/v1beta/models/gemini-test-model:generateContent/',
+        'gemini',
+        ''
+      )
+    ).toEqual({
+      ok: true,
+      endpoint:
+        'https://gemini.example.test/v1beta/models/gemini-test-model:generateContent',
+      fullEndpoint: true
+    });
+  });
+
+  it('accepts an OpenAI base URL before a model ID is entered for previews', () => {
+    expect(resolveCustomEndpoint('https://router.requesty.ai/v1', 'openai', '')).toEqual({
+      ok: true,
+      endpoint: 'https://router.requesty.ai/v1/chat/completions',
+      fullEndpoint: false
+    });
+    expect(resolveCustomEndpoint('https://gemini.example.test/v1beta', 'gemini', '')).toEqual({
+      ok: false,
+      error: 'Enter a model ID for the custom provider.'
+    });
+  });
+
+  it('validates the base URL', () => {
+    expect(resolveCustomEndpoint('  ', 'openai', 'model-a')).toEqual({
+      ok: false,
+      error: 'Enter a base URL for the custom provider.'
+    });
+    expect(resolveCustomEndpoint('not a url', 'openai', 'model-a')).toEqual({
+      ok: false,
+      error: 'Enter a valid http(s) base URL for the custom provider.'
+    });
+    expect(resolveCustomEndpoint('ftp://planner.example.test/v1', 'openai', 'model-a')).toEqual({
+      ok: false,
+      error: 'Enter a valid http(s) base URL for the custom provider.'
+    });
+  });
+});
+
+describe('Custom provider full endpoint requests', () => {
+  it('does not double /chat/completions for an OpenAI-style full endpoint', async () => {
+    let seenUrl = '';
+    const fetchImpl = (async (url: string | URL | Request) => {
+      seenUrl = String(url);
+      return openAiResponse(JSON.stringify(planFixture));
+    }) as unknown as typeof fetch;
+    const profile: CustomProviderProfile = {
+      ...openAiProfile,
+      baseUrl: 'https://router.requesty.ai/v1/chat/completions',
+      model: 'deepseek/deepseek-v4.1-flash'
+    };
+    await requestCustomProviderPlan({
+      profile,
+      prompt: 'Click OK.',
+      observation,
+      fetchImpl
+    });
+    expect(seenUrl).toBe('https://router.requesty.ai/v1/chat/completions');
+
+    const testResult = await testCustomProvider({
+      profile,
+      fetchImpl: (async (url: string | URL | Request) => {
+        seenUrl = String(url);
+        return openAiResponse('OK');
+      }) as unknown as typeof fetch
+    });
+    expect(testResult.ok).toBe(true);
+    expect(seenUrl).toBe('https://router.requesty.ai/v1/chat/completions');
+  });
+
+  it('does not double :generateContent for a Gemini-style full endpoint', async () => {
+    let seenUrl = '';
+    const fetchImpl = (async (url: string | URL | Request) => {
+      seenUrl = String(url);
+      return geminiResponse(JSON.stringify(planFixture));
+    }) as unknown as typeof fetch;
+    const profile: CustomProviderProfile = {
+      ...geminiProfile,
+      baseUrl:
+        'https://gemini.example.test/v1beta/models/gemini-test-model:generateContent'
+    };
+    await requestCustomProviderPlan({
+      profile,
+      prompt: 'Click OK.',
+      observation,
+      fetchImpl
+    });
+    expect(seenUrl).toBe(
+      'https://gemini.example.test/v1beta/models/gemini-test-model:generateContent'
+    );
+  });
+
+  it('reports the requested URL and a format-specific hint on 404', async () => {
+    const error = await requestCustomProviderPlan({
+      profile: geminiProfile,
+      prompt: 'Click OK.',
+      observation,
+      fetchImpl: (async () => errorResponse(404, 'missing')) as unknown as typeof fetch
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain(
+      'POST https://gemini.example.test/v1beta/models/gemini-test-model:generateContent returned 404.'
+    );
+    expect(message).toContain('usually ends in /v1beta');
+    expect(message).toContain(':generateContent');
   });
 });
 
@@ -550,7 +707,7 @@ describe('Custom AI provider connection test', () => {
     await expect(test(404, 'missing')).resolves.toEqual({
       ok: false,
       message:
-        'Connection failed: Custom provider endpoint was not found (404). Check the base URL and model ID.'
+        'Connection failed: Custom provider endpoint was not found (404): POST https://planner.example.test/v1/chat/completions returned 404. Check the base URL (usually ends in /v1) and model ID. Lumen appends /chat/completions unless the URL already ends with it.'
     });
     await expect(test(500, 'upstream exploded')).resolves.toEqual({
       ok: false,

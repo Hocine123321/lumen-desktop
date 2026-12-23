@@ -2007,7 +2007,7 @@ select {
 }
 
 .custom-layout.is-editing {
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 460px);
 }
 
 .custom-list {
@@ -2136,6 +2136,51 @@ select {
 
 .custom-editor .form-grid {
   margin-bottom: 2px;
+}
+
+.endpoint-preview {
+  display: grid;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 1px solid rgba(111, 213, 192, 0.24);
+  border-radius: 10px;
+  background: rgba(6, 18, 22, 0.55);
+  overflow-wrap: anywhere;
+}
+
+.endpoint-preview-label {
+  color: var(--mint);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.endpoint-preview code {
+  color: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.endpoint-preview small {
+  color: var(--mist);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.endpoint-preview.is-pending {
+  border-color: var(--line);
+  color: var(--mist);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.editor-hint {
+  margin-top: 2px;
 }
 
 .editor-actions {

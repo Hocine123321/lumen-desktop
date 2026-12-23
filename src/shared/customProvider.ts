@@ -1,4 +1,5 @@
 import { isValidHeaderName, isValidHeaderValue } from './customProviderHeaders';
+import { resolveCustomEndpoint } from './customProviderEndpoint';
 import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
 import { generatedPlanSchema } from './schemas';
 import type {
@@ -60,18 +61,9 @@ function buildHeaders(
 }
 
 function prepareCustomRequest(profile: CustomProviderConnection): PreparedCustomRequest {
-  const baseUrl = profile.baseUrl.trim();
-  if (!baseUrl) {
-    throw new Error('Enter a base URL for the custom provider.');
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error('Enter a valid http(s) base URL for the custom provider.');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Enter a valid http(s) base URL for the custom provider.');
+  const resolved = resolveCustomEndpoint(profile.baseUrl, profile.format, profile.model);
+  if (!resolved.ok) {
+    throw new Error(resolved.error);
   }
   const model = profile.model.trim();
   if (!model) {
@@ -88,14 +80,8 @@ function prepareCustomRequest(profile: CustomProviderConnection): PreparedCustom
       throw new Error('Custom provider header values must be single-line.');
     }
   }
-  const endpoint = new URL(parsed.toString());
-  const basePath = endpoint.pathname.replace(/\/+$/, '');
-  endpoint.pathname =
-    profile.format === 'openai'
-      ? `${basePath}/chat/completions`
-      : `${basePath}/models/${encodeURIComponent(model)}:generateContent`;
   return {
-    endpoint: endpoint.toString(),
+    endpoint: resolved.endpoint,
     headers: buildHeaders(profile, customHeaders),
     model
   };
@@ -207,7 +193,12 @@ async function readErrorDetail(
   }
 }
 
-function customHttpError(status: number, detail: string): string {
+function customHttpError(
+  status: number,
+  detail: string,
+  profile: CustomProviderConnection,
+  endpoint: string
+): string {
   if (status === 401) {
     return "Custom provider rejected the API key (401). Check the profile's API key.";
   }
@@ -215,7 +206,11 @@ function customHttpError(status: number, detail: string): string {
     return "Custom provider denied access (403). Check the profile's permissions.";
   }
   if (status === 404) {
-    return 'Custom provider endpoint was not found (404). Check the base URL and model ID.';
+    const hint =
+      profile.format === 'gemini'
+        ? 'Check the base URL (usually ends in /v1beta) and model ID. Lumen appends /models/<model>:generateContent unless the URL already ends with :generateContent.'
+        : 'Check the base URL (usually ends in /v1) and model ID. Lumen appends /chat/completions unless the URL already ends with it.';
+    return `Custom provider endpoint was not found (404): POST ${endpoint} returned 404. ${hint}`;
   }
   if (status === 400) {
     return 'Custom provider rejected the request (400). Check the request format, base URL, and model ID.';
@@ -250,7 +245,7 @@ export async function requestCustomProviderPlan({
 
   if (!response.ok) {
     const detail = await readErrorDetail(response, profile);
-    throw new Error(customHttpError(response.status, detail));
+    throw new Error(customHttpError(response.status, detail, profile, prepared.endpoint));
   }
 
   let data: unknown;
@@ -331,7 +326,7 @@ export async function testCustomProvider({
     const detail = await readErrorDetail(response, profile);
     return {
       ok: false,
-      message: `Connection failed: ${customHttpError(response.status, detail)}`
+      message: `Connection failed: ${customHttpError(response.status, detail, profile, prepared.endpoint)}`
     };
   }
 

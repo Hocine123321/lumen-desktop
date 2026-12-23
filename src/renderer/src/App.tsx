@@ -46,6 +46,7 @@ import {
 } from '../../shared/updates';
 import { DEFAULT_OPENCODE_MODEL } from '../../shared/opencode';
 import { headersToLines, parseHeaderLines } from '../../shared/customProviderHeaders';
+import { resolveCustomEndpoint } from '../../shared/customProviderEndpoint';
 import type {
   ActionResult,
   CaptureFrame,
@@ -1799,6 +1800,10 @@ export default function App() {
     (running || session.status === 'listening' || session.status === 'planning');
   const updateIconName: IconName =
     updateState?.phase === 'error' ? 'alert' : updateBusy ? 'refresh' : 'download';
+  const customEndpointPreview =
+    customDraft && customDraft.baseUrl.trim()
+      ? resolveCustomEndpoint(customDraft.baseUrl, customDraft.format, customDraft.model)
+      : null;
 
   const handleViewTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
@@ -3061,32 +3066,41 @@ export default function App() {
                             <Icon name="x" size={18} />
                           </button>
                         </div>
-                        <div className="form-grid two">
-                          <label className="field">
-                            <span>Profile name</span>
-                            <input
-                              type="text"
-                              data-testid="custom-provider-name"
-                              value={customDraft.name}
-                              onChange={(event) => patchCustomDraft({ name: event.target.value })}
-                              placeholder="My planner"
-                              autoComplete="off"
-                              spellCheck={false}
-                            />
-                          </label>
-                          <label className="field">
-                            <span>Model ID</span>
-                            <input
-                              type="text"
-                              data-testid="custom-provider-model"
-                              value={customDraft.model}
-                              onChange={(event) => patchCustomDraft({ model: event.target.value })}
-                              placeholder="model-name"
-                              autoComplete="off"
-                              spellCheck={false}
-                            />
-                          </label>
-                        </div>
+                        <label className="field">
+                          <span>Profile name</span>
+                          <input
+                            type="text"
+                            data-testid="custom-provider-name"
+                            value={customDraft.name}
+                            onChange={(event) => patchCustomDraft({ name: event.target.value })}
+                            placeholder="My planner"
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                        </label>
+                        <label className="field">
+                          <span>Request format</span>
+                          <div className="select-wrap">
+                            <select
+                              data-testid="custom-provider-format"
+                              value={customDraft.format}
+                              onChange={(event) =>
+                                patchCustomDraft({
+                                  format: event.target.value as CustomProviderFormat
+                                })
+                              }
+                            >
+                              <option value="openai">OpenAI-style chat completions</option>
+                              <option value="gemini">Gemini-style generateContent</option>
+                            </select>
+                            <Icon name="chevronDown" size={14} className="select-caret" />
+                          </div>
+                          <small>
+                            {customDraft.format === 'openai'
+                              ? 'Sends a chat-completions request and reads choices[0].message.content.'
+                              : 'Sends a generateContent request and reads candidates[0].content.parts.'}
+                          </small>
+                        </label>
                         <label className="field">
                           <span>Base URL</span>
                           <input
@@ -3104,44 +3118,71 @@ export default function App() {
                           />
                           <small>
                             {customDraft.format === 'openai'
-                              ? 'Lumen posts to <base URL>/chat/completions.'
-                              : 'Lumen posts to <base URL>/models/<model>:generateContent.'}
+                              ? 'Usually the API root ending in /v1. You can also paste the full /chat/completions URL; Lumen uses it as-is instead of appending a second time.'
+                              : 'Usually the API root ending in /v1beta. You can also paste the full :generateContent URL; Lumen uses it as-is instead of appending a second time.'}
+                          </small>
+                          {customEndpointPreview && customEndpointPreview.ok ? (
+                            <span
+                              className="endpoint-preview"
+                              data-testid="custom-provider-endpoint-preview"
+                            >
+                              <span className="endpoint-preview-label">POST</span>
+                              <code>{customEndpointPreview.endpoint}</code>
+                              <small>
+                                {customEndpointPreview.fullEndpoint
+                                  ? 'Full endpoint detected — used exactly as entered.'
+                                  : customDraft.format === 'openai'
+                                    ? 'Lumen appends /chat/completions automatically.'
+                                    : 'Lumen appends /models/<model>:generateContent automatically.'}
+                              </small>
+                            </span>
+                          ) : customEndpointPreview &&
+                            !customEndpointPreview.ok &&
+                            customEndpointPreview.error ===
+                              'Enter a model ID for the custom provider.' ? (
+                            <span
+                              className="endpoint-preview is-pending"
+                              data-testid="custom-provider-endpoint-preview"
+                            >
+                              Add a model ID to preview the request URL.
+                            </span>
+                          ) : null}
+                        </label>
+                        <label className="field">
+                          <span>Model ID</span>
+                          <input
+                            type="text"
+                            data-testid="custom-provider-model"
+                            value={customDraft.model}
+                            onChange={(event) => patchCustomDraft({ model: event.target.value })}
+                            placeholder="vendor/model-id"
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <small>
+                            Use the exact model ID from your provider&apos;s model list, for example
+                            deepseek/deepseek-v4.1-flash.
                           </small>
                         </label>
-                        <div className="form-grid two">
-                          <label className="field">
-                            <span>API key</span>
-                            <input
-                              type="password"
-                              data-testid="custom-provider-api-key"
-                              value={customDraft.apiKey}
-                              onChange={(event) =>
-                                patchCustomDraft({ apiKey: event.target.value })
-                              }
-                              placeholder="Optional for keyless local endpoints"
-                              autoComplete="off"
-                              spellCheck={false}
-                            />
-                          </label>
-                          <label className="field">
-                            <span>Request format</span>
-                            <div className="select-wrap">
-                              <select
-                                data-testid="custom-provider-format"
-                                value={customDraft.format}
-                                onChange={(event) =>
-                                  patchCustomDraft({
-                                    format: event.target.value as CustomProviderFormat
-                                  })
-                                }
-                              >
-                                <option value="openai">OpenAI-style chat completions</option>
-                                <option value="gemini">Gemini-style generateContent</option>
-                              </select>
-                              <Icon name="chevronDown" size={14} className="select-caret" />
-                            </div>
-                          </label>
-                        </div>
+                        <label className="field">
+                          <span>API key</span>
+                          <input
+                            type="password"
+                            data-testid="custom-provider-api-key"
+                            value={customDraft.apiKey}
+                            onChange={(event) =>
+                              patchCustomDraft({ apiKey: event.target.value })
+                            }
+                            placeholder="Optional for keyless local endpoints"
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <small>
+                            {customDraft.format === 'openai'
+                              ? 'Sent as Authorization: Bearer <key>. Leave blank for keyless endpoints or when a header below supplies it.'
+                              : 'Sent as x-goog-api-key. Leave blank for keyless endpoints or when a header below supplies it.'}
+                          </small>
+                        </label>
                         <label className="field">
                           <span>Optional headers (one per line)</span>
                           <textarea
@@ -3175,6 +3216,10 @@ export default function App() {
                             <span>{customTestResult.message}</span>
                           </p>
                         ) : null}
+                        <p className="field-note editor-hint">
+                          Save profile adds it to the list. Select Use on the profile card, then
+                          Save settings (top bar) to keep it.
+                        </p>
                         <div className="editor-actions">
                           <button
                             type="button"
