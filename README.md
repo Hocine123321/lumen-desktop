@@ -7,6 +7,7 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 ## What works
 
 - Electron app for **Linux x64**, forced to X11/XWayland (`--ozone-platform=x11`).
+- Two-view interface: a focused **Session** sidebar, a readable plan and transcript workspace, and a dedicated **Settings** area for providers and updates, with icons, keyboard tab navigation, responsive layout, and clear empty, loading, error, approval, and update states.
 - Continuous `desktopCapturer` screen preview (JPEG frames, no raw media retained) with a deterministic fixture fallback for CI/headless.
 - Semantic targeting: **accessibility tree first** (AT-SPI over D-Bus), **OCR fallback** (`tesseract`), with visible targets ranked and resolved to real screen bounds.
 - Transparent, always-on-top, click-through overlay with a highlight box and status pill.
@@ -70,11 +71,11 @@ The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, 
 
 ## Use the live session
 
-1. Open **Settings** in the right panel and paste a Gemini API key and/or an OpenCode API key, then click **Save settings**. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list.
-2. Choose a mode in the left panel. **Read only** observes and highlights; **Dry run** resolves targets and logs actions without sending them; **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
-3. Click **Start capture** to see the continuous live desktop preview.
+1. Open **Settings** from the top navigation and paste a Gemini API key and/or an OpenCode API key, then click **Save settings** in the top bar. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list; custom profiles live under **Settings → Providers**.
+2. Return to **Session** and choose a mode in the left sidebar. **Read only** observes and highlights; **Dry run** resolves targets and logs actions without sending them; **Drive** executes real actions. Send and delete steps still pause for approval in Drive mode.
+3. Click **Start capture** in the Session sidebar to see the continuous live desktop preview.
 4. Describe a task in the request box, for example `Click OK`, or `Type "hello" into the scratch field`, then click **Plan & run**.
-5. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and action log.
+5. Lumen observes the desktop (accessibility first, OCR fallback), asks Gemini, OpenCode Console, or the selected custom provider for a semantic plan, shows the plan with target descriptors and verification, resolves the targets, and executes the steps. Every step reports its target source and verification result in the plan and transcript.
 6. If a send or delete step needs approval, review the target in the approval modal and choose **Approve** or **Deny**.
 7. Press **Stop session**, the global stop shortcut, or **Esc** twice (window focused) to halt a session. Errors stop the session and stay visible until the next run.
 
@@ -110,7 +111,7 @@ The OpenCode key is stored locally in `settings.json` and is never logged.
 
 ## Custom AI provider profiles
 
-Open **Custom AI providers** in Settings to add, edit, delete, and select local planner profiles. Each profile stores a name, base URL, API key, model, request format, and optional headers. Profiles and keys stay in the local `settings.json` file and are never logged. Click **Save settings** to persist profile changes.
+Open **Settings → Providers → Custom AI providers** to add, edit, delete, and select local planner profiles. Each profile stores a name, base URL, API key, model, request format, and optional headers. Profiles and keys stay in the local `settings.json` file and are never logged. Click **Save settings** to persist profile changes.
 
 - **OpenAI-style chat completions** posts to `<base URL>/chat/completions` with `{ model, messages: [{ role: "user", content }], temperature: 0.1, stream: false }` and uses the API key as a Bearer token unless an `Authorization` header is supplied.
 - **Gemini-style generateContent** posts to `<base URL>/models/<model>:generateContent` with `contents` and `generationConfig.responseMimeType: "application/json"`, and uses the API key as an `x-goog-api-key` header unless that or an `Authorization` header is supplied.
@@ -133,9 +134,8 @@ Set the repository secret `LUMEN_SIGNING_PRIVATE_KEY` to a PKCS#8 Ed25519 privat
 
 The app reads `${channel}.json` from the default feed `https://raw.githubusercontent.com/Hocine123321/lumen-desktop/main/updates/`. Release publishing commits `updates/<channel>.json` to `main`; the **Update channel** workflow (manual dispatch) can promote any signed release to stable or beta, change the rollout percentage, or publish an older signed release as a rollback. Rollout eligibility is bucketed deterministically from the install ID, channel, and version, so partial rollouts reach a stable share of installs. Rollback manifests bypass the rollout percentage.
 
-In the app's **Updates** panel and Settings:
+In the app, open **Settings → Updates**. Choose **Stable** or **Beta** and save settings; auto-update can be enabled or disabled.
 
-- Choose **Stable** or **Beta** and save settings; auto-update can be enabled or disabled.
 - **Check for updates** verifies the signed manifest and compares versions.
 - **Install** verifies size, SHA-256, SHA-512, and the Ed25519 artifact signature before replacing the AppImage atomically. The previous AppImage is kept as `<app>.previous`.
 - Updates never install or roll back while a session is active (enforced by the main process; auto-update waits for the session to end).
@@ -204,7 +204,7 @@ GitHub Actions:
 - `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
-- `src/renderer/` — React UI and CSS.
+- `src/renderer/` — React UI, icons, and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
 - `tests/unit/` — Vitest unit tests (desktop session, update manager, release signing scripts, policy, state machine, providers, helpers).
 - `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, signed update install/rollback flow).

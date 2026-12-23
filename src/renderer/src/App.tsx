@@ -1,4 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Icon, type IconName } from './icons';
 import {
   modeDecision,
   modeHint,
@@ -170,9 +172,15 @@ export default function App() {
   const [overlayEnabled, setOverlayEnabled] = useState(true);
   const [budgetMinutes, setBudgetMinutes] = useState(20);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsSaveState, setSettingsSaveState] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const [settingsSaveMessage, setSettingsSaveMessage] = useState('');
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>('stable');
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [view, setView] = useState<'session' | 'settings'>('session');
+  const [settingsTab, setSettingsTab] = useState<'providers' | 'updates'>('providers');
 
   const [captureFrame, setCaptureFrame] = useState<CaptureFrame | null>(null);
   const [captureOn, setCaptureOn] = useState(false);
@@ -193,6 +201,11 @@ export default function App() {
   const runLock = useRef(false);
   const stopSessionRef = useRef<() => void>(() => undefined);
   const toggleSessionRef = useRef<() => void>(() => undefined);
+  const sessionTabRef = useRef<HTMLButtonElement | null>(null);
+  const settingsTabRef = useRef<HTMLButtonElement | null>(null);
+  const providersTabRef = useRef<HTMLButtonElement | null>(null);
+  const updatesTabRef = useRef<HTMLButtonElement | null>(null);
+  const approvalModalRef = useRef<HTMLDivElement | null>(null);
 
   const addLog = (level: LogEntry['level'], message: string): void => {
     setLogs((previous) => [
@@ -667,6 +680,8 @@ export default function App() {
       updateChannel,
       autoUpdate
     };
+    setSettingsSaveState('saving');
+    setSettingsSaveMessage('');
     try {
       const saved = await window.lumen.saveSettings(next);
       setProvider(saved.provider);
@@ -681,12 +696,17 @@ export default function App() {
       setUpdateChannel(saved.updateChannel);
       setAutoUpdate(saved.autoUpdate);
       setSettingsLoaded(true);
+      setSettingsSaveState('saved');
+      setSettingsSaveMessage('Settings saved.');
       addLog(
         'info',
         `Settings saved. Provider: ${saved.provider}; mode: ${session.mode}; driver: ${saved.driver}.`
       );
     } catch (error) {
-      addLog('error', `Could not save settings: ${errorMessage(error)}`);
+      const message = `Could not save settings: ${errorMessage(error)}`;
+      setSettingsSaveState('error');
+      setSettingsSaveMessage(message);
+      addLog('error', message);
     }
   };
 
@@ -1023,6 +1043,10 @@ export default function App() {
     };
   }, [session.status, approvalStep?.id]);
 
+  useEffect(() => {
+    if (session.status === 'awaiting_approval') approvalModalRef.current?.focus();
+  }, [session.status]);
+
   const controlsBusy =
     running || ['planning', 'executing', 'verifying', 'awaiting_approval'].includes(session.status);
   const canRun =
@@ -1072,967 +1096,1531 @@ export default function App() {
   const updateReleaseTag = updateState?.releaseTag;
   const updateRolloutPercent = updateState?.rolloutPercent;
   const updateRolloutBucket = updateState?.rolloutBucket;
+  const providerLabel =
+    provider === 'gemini'
+      ? 'Gemini 4 Neon'
+      : provider === 'opencode'
+        ? 'OpenCode Console'
+        : provider === 'custom'
+          ? selectedCustomProfile
+            ? truncate(selectedCustomProfile.name, 48)
+            : 'Custom provider'
+          : 'Scripted test mode';
+  const providerHint =
+    provider === 'gemini'
+      ? 'Sends the request and semantic observation to Gemini for a text-only plan. No OpenAI models.'
+      : provider === 'opencode'
+        ? `Sends the request and semantic observation to OpenCode Console chat completions with the saved OpenCode key and model. Default ${DEFAULT_OPENCODE_MODEL} (non-OpenAI).`
+        : provider === 'custom'
+          ? 'Sends the request and semantic observation to the selected custom provider profile. Profiles and keys stay local.'
+          : 'Deterministic plans for tests and demos; no network or API key required.';
+  const requestHelper =
+    provider === 'gemini'
+      ? 'Lumen observes the visible desktop, asks Gemini for a semantic plan, then executes and verifies each step.'
+      : provider === 'opencode'
+        ? 'Lumen observes the visible desktop, asks OpenCode Console for a semantic plan, then executes and verifies each step.'
+        : provider === 'custom'
+          ? selectedCustomProfile
+            ? 'Lumen observes the visible desktop, asks the selected custom provider for a semantic plan, then executes and verifies each step.'
+            : 'Select or add a custom provider profile in Settings to plan with a custom provider.'
+          : 'Scripted test mode uses deterministic plans for the request.';
+  const planLoading =
+    !session.plan &&
+    !session.error &&
+    (running || session.status === 'listening' || session.status === 'planning');
+  const updateIconName: IconName =
+    updateState?.phase === 'error' ? 'alert' : updateBusy ? 'refresh' : 'download';
+
+  const handleViewTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    current: 'session' | 'settings'
+  ): void => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next: 'session' | 'settings' =
+      event.key === 'Home'
+        ? 'session'
+        : event.key === 'End'
+          ? 'settings'
+          : current === 'session'
+            ? 'settings'
+            : 'session';
+    setView(next);
+    (next === 'session' ? sessionTabRef : settingsTabRef).current?.focus();
+  };
+
+  const handleSettingsTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    current: 'providers' | 'updates'
+  ): void => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next: 'providers' | 'updates' =
+      event.key === 'Home'
+        ? 'providers'
+        : event.key === 'End'
+          ? 'updates'
+          : current === 'providers'
+            ? 'updates'
+            : 'providers';
+    setSettingsTab(next);
+    (next === 'providers' ? providersTabRef : updatesTabRef).current?.focus();
+  };
 
   return (
     <div className="app">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
+
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">◉</div>
-          <div>
-            <div className="brand-name">Lumen</div>
-            <div className="brand-sub">Desktop control · semantic targeting · no OpenAI models</div>
+          <span className="brand-mark" aria-hidden="true">
+            <Icon name="aperture" size={22} />
+          </span>
+          <div className="brand-copy">
+            <span className="brand-name">Lumen</span>
+            <span className="brand-sub">Desktop control desk</span>
           </div>
         </div>
-        <div className="topbar-status">
-          <span className={`status-dot status-${session.status}`} aria-hidden="true" />
-          <span data-testid="status">{busyLabel}</span>
-          <span className="pill">X11 / XWayland</span>
-          <span className="pill pill-safe">
-            {provider === 'gemini'
-              ? 'Gemini planner'
-              : provider === 'opencode'
-                ? 'OpenCode planner'
-                : provider === 'custom'
-                  ? 'Custom planner'
-                  : 'Scripted tests'}
+
+        <nav className="view-nav" role="tablist" aria-label="Primary views">
+          <button
+            ref={sessionTabRef}
+            type="button"
+            role="tab"
+            id="view-tab-session"
+            aria-selected={view === 'session'}
+            aria-controls="view-panel-session"
+            tabIndex={view === 'session' ? 0 : -1}
+            className={`view-tab ${view === 'session' ? 'is-active' : ''}`}
+            data-testid="nav-session"
+            onClick={() => setView('session')}
+            onKeyDown={(event) => handleViewTabKeyDown(event, 'session')}
+          >
+            <Icon name="monitor" size={16} />
+            Session
+          </button>
+          <button
+            ref={settingsTabRef}
+            type="button"
+            role="tab"
+            id="view-tab-settings"
+            aria-selected={view === 'settings'}
+            aria-controls="view-panel-settings"
+            tabIndex={view === 'settings' ? 0 : -1}
+            className={`view-tab ${view === 'settings' ? 'is-active' : ''}`}
+            data-testid="nav-settings"
+            onClick={() => setView('settings')}
+            onKeyDown={(event) => handleViewTabKeyDown(event, 'settings')}
+          >
+            <Icon name="sliders" size={16} />
+            Settings
+          </button>
+        </nav>
+
+        <div className="topbar-actions">
+          <div className="status-pill" role="status" aria-live="polite">
+            <span className={`status-dot status-${session.status}`} aria-hidden="true" />
+            <span data-testid="status">{busyLabel}</span>
+          </div>
+          <span className="topbar-note">
+            <Icon name="shield" size={14} />
+            X11 / XWayland
           </span>
+          <button
+            type="button"
+            className="button save-button"
+            data-testid="save-settings"
+            onClick={() => void saveSettings()}
+            disabled={settingsSaveState === 'saving'}
+          >
+            <Icon name="save" size={16} />
+            {settingsSaveState === 'saving' ? 'Saving…' : 'Save settings'}
+          </button>
         </div>
       </header>
 
-      <main className="workspace">
-        <aside className="panel sidebar">
-          <div className="panel-heading">
-            <span>Session</span>
-            <span className="eyebrow">accessibility + OCR</span>
-          </div>
-
-          <div className="stack">
-            <button
-              className="button"
-              data-testid="stop-session"
-              onClick={stopSession}
-              disabled={session.status === 'idle' && !running}
-            >
-              Stop session
-            </button>
-            <small className="muted">
-              Stop, or press Esc twice, halts the session. Global shortcuts: toggle with
-              Ctrl/Cmd+Shift+Space, stop with Ctrl/Cmd+Shift+X.
-            </small>
-          </div>
-
-          <div className="divider" />
-
-          <label className="field">
-            <span>Mode</span>
-            <select
-              data-testid="mode-select"
-              value={session.mode}
-              onChange={(event) => dispatch({ type: 'SET_MODE', mode: event.target.value as SessionMode })}
-              disabled={controlsBusy}
-            >
-              <option value="read-only">Read only</option>
-              <option value="dry-run">Dry run</option>
-              <option value="drive">Drive</option>
-            </select>
-            <small>{modeLabel(session.mode)}</small>
-            <small>{modeHint(session.mode)}</small>
-          </label>
-
-          <label className="field">
-            <span>Provider</span>
-            <select
-              data-testid="provider-select"
-              value={provider}
-              onChange={(event) => {
-                const next = event.target.value as ProviderId;
-                setProvider(next);
-                if (next === 'custom' && !customProviderId && customProviders.length > 0) {
-                  setCustomProviderId(customProviders[0].id);
-                }
-              }}
-              disabled={controlsBusy}
-            >
-              <option value="gemini">Gemini 4 Neon (live text planner)</option>
-              <option value="opencode">OpenCode Console (text planner)</option>
-              <option value="custom">Custom AI provider (profile)</option>
-              <option value="scripted">Scripted test mode (offline)</option>
-            </select>
-            <small>
-              {provider === 'gemini'
-                ? 'Sends the request and semantic observation to Gemini for a text-only plan. No OpenAI models.'
-                : provider === 'opencode'
-                  ? `Sends the request and semantic observation to OpenCode Console chat completions with the saved OpenCode key and model. Default ${DEFAULT_OPENCODE_MODEL} (non-OpenAI).`
-                  : provider === 'custom'
-                    ? 'Sends the request and semantic observation to the selected custom provider profile. Profiles and keys stay local.'
-                    : 'Deterministic plans for tests and demos; no network or API key required.'}
-            </small>
-          </label>
-
-          <label className="field">
-            <span>Action driver</span>
-            <select
-              data-testid="driver-select"
-              value={driverSetting}
-              onChange={(event) => setDriverSetting(event.target.value as Settings['driver'])}
-              disabled={controlsBusy}
-            >
-              <option value="auto">Auto (xdotool when available)</option>
-              <option value="xdotool">xdotool</option>
-              <option value="fixture">Fixture (tests)</option>
-            </select>
-            <small>
-              xdotool drives real X11 mouse and keyboard input. Fixture mode simulates actions for
-              CI.
-            </small>
-          </label>
-          <button
-            className="button"
-            data-testid="driver-smoke"
-            onClick={() => void driverSmoke()}
-            disabled={running}
+      <main id="main-content" className="page">
+        {view === 'session' ? (
+          <div
+            id="view-panel-session"
+            role="tabpanel"
+            aria-labelledby="view-tab-session"
+            className="session-layout"
           >
-            Driver smoke test
-          </button>
-          <small className="muted">
-            Moves the cursor and types into the scratch field to check the selected driver.
-          </small>
-
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={overlayEnabled}
-              onChange={(event) => setOverlayEnabled(event.target.checked)}
-            />
-            <span>Allow overlay highlights</span>
-          </label>
-
-          <label className="field compact">
-            <span>Mock budget (minutes)</span>
-            <input
-              type="number"
-              min={1}
-              max={480}
-              value={budgetMinutes}
-              onChange={(event) => setBudgetMinutes(Math.max(1, Math.min(480, Number(event.target.value) || 1)))}
-            />
-          </label>
-
-          <button className="button" data-testid="save-settings" onClick={() => void saveSettings()}>
-            Save settings
-          </button>
-
-          <div className="divider" />
-
-          <div className="panel-heading">
-            <span>Capture</span>
-            <span className="eyebrow">continuous preview</span>
-          </div>
-          <div className="stack">
-            <button
-              className="button"
-              data-testid="start-capture"
-              onClick={() => void startCapture()}
-              disabled={captureOn || running}
-            >
-              Start capture
-            </button>
-            <button
-              className="button"
-              data-testid="stop-capture"
-              onClick={() => void stopCapture()}
-              disabled={!captureOn}
-            >
-              Stop capture
-            </button>
-          </div>
-          <div className="meta-line" data-testid="capture-status">
-            {captureFrame
-              ? `${captureFrame.sourceName} · ${captureFrame.width}×${captureFrame.height}`
-              : captureOn
-                ? 'Waiting for the first frame…'
-                : 'No capture yet'}
-          </div>
-          <div className="meta-line">
-            <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span>
-            <span> capture path</span>
-          </div>
-          <div className="capture-frame">
-            {captureFrame ? (
-              <img data-testid="capture-preview" src={captureFrame.dataUrl} alt="Desktop preview" />
-            ) : (
-              <div className="empty-frame">Start capture to see the desktop preview.</div>
-            )}
-          </div>
-          <small className="muted">
-            Live preview refreshes continuously without writing raw frames to disk.
-          </small>
-        </aside>
-
-        <section className="panel main-panel">
-          <div className="panel-heading">
-            <span>Ask Lumen</span>
-            <span className="eyebrow">observe → plan → resolve → verify</span>
-          </div>
-
-          <label className="field">
-            <span>What should Lumen do on your desktop?</span>
-            <textarea
-              data-testid="request-input"
-              value={request}
-              onChange={(event) => setRequest(event.target.value)}
-              rows={3}
-              placeholder='e.g. Click OK, or type "hello" into the scratch field'
-              disabled={running}
-            />
-            <small>
-              {provider === 'gemini'
-                ? 'Lumen observes the visible desktop, asks Gemini for a semantic plan, then executes and verifies each step.'
-                : provider === 'opencode'
-                  ? 'Lumen observes the visible desktop, asks OpenCode Console for a semantic plan, then executes and verifies each step.'
-                  : provider === 'custom'
-                    ? selectedCustomProfile
-                      ? 'Lumen observes the visible desktop, asks the selected custom provider for a semantic plan, then executes and verifies each step.'
-                      : 'Select or add a custom provider profile in Settings to plan with a custom provider.'
-                    : 'Scripted test mode uses deterministic plans for the request.'}
-            </small>
-            {provider === 'gemini' && !apiKey ? (
-              <small>
-                Gemini uses the key saved in Settings (or a GEMINI_API_KEY environment variable).
-              </small>
-            ) : null}
-            {provider === 'opencode' && !opencodeApiKey ? (
-              <small>
-                OpenCode uses the key saved in Settings (or an OPENCODE_API_KEY environment
-                variable).
-              </small>
-            ) : null}
-            {provider === 'custom' && !selectedCustomProfile ? (
-              <small>Select or add a custom provider profile in Settings.</small>
-            ) : null}
-            {missingRequest ? <small>Enter a request to enable Plan &amp; run.</small> : null}
-          </label>
-
-          <div className="row wrap">
-            <button
-              className="button primary"
-              data-testid="plan-run"
-              onClick={() => void runPlan()}
-              disabled={!canRun || missingRequest}
-            >
-              Plan &amp; run
-            </button>
-            <button
-              className="button voice"
-              data-testid="push-to-talk"
-              onPointerDown={voicePlaceholderDown}
-              onPointerUp={voicePlaceholderUp}
-              onPointerLeave={() => setVoiceListening(false)}
-            >
-              {voiceListening ? 'Listening…' : 'Hold to talk (placeholder)'}
-            </button>
-            <button
-              className="button"
-              data-testid="overlay-toggle"
-              onClick={() => void toggleOverlay()}
-            >
-              {overlayOn ? 'Hide overlay' : 'Show overlay'}
-            </button>
-          </div>
-
-          {observation && observationCounts ? (
-            <div className="observation-card" data-testid="observation">
-              <div className="cap-row">
-                <span className="eyebrow">Last observation</span>
-                <span
-                  className={`chip ${
-                    observation.accessibility === 'ready' ? 'chip-ok' : 'chip-warn'
-                  }`}
-                >
-                  Accessibility: {observation.accessibility}
-                </span>
-                <span className={`chip ${observation.ocr === 'ready' ? 'chip-ok' : 'chip-warn'}`}>
-                  OCR: {observation.ocr}
-                </span>
-              </div>
-              <div className="meta-line">
-                Active window:{' '}
-                {observation.activeWindow
-                  ? `${truncate(observation.activeWindow.title, 80)} · ${observation.activeWindow.app}`
-                  : 'none detected'}
-              </div>
-              <div className="meta-line">
-                {observationCounts.accessibility} accessibility targets · {observationCounts.ocr}{' '}
-                OCR targets · {observation.targets.length} total
-              </div>
-              {observation.targets.length > 0 ? (
-                <div className="step-target" data-testid="observation-targets">
-                  {observation.targets
-                    .slice(0, 8)
-                    .map(
-                      (target) =>
-                        `${truncate(target.label, 40)} (${target.role}, ${sourceLabel(target.source)})`
-                    )
-                    .join(' · ')}
-                  {observation.targets.length > 8 ? ' …' : ''}
+            <aside className="session-sidebar" aria-label="Session controls">
+              <div className="sidebar-head">
+                <div>
+                  <span className="section-label">Session</span>
+                  <h2 className="sidebar-title">Control desk</h2>
                 </div>
-              ) : null}
-              {observation.notice ? (
-                <div className="step-target">{observation.notice}</div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {scriptedMode ? (
-            <>
-              <div className="divider" />
-              <div className="panel-heading">
-                <span>Scripted test scenarios</span>
-                <span className="eyebrow">offline provider</span>
-              </div>
-              <div className="row wrap">
                 <button
-                  className="button"
-                  data-testid="show-me"
-                  onClick={() => void runScenario('show-me')}
-                  disabled={!canRun}
+                  type="button"
+                  className="button stop-button"
+                  data-testid="stop-session"
+                  onClick={stopSession}
+                  disabled={session.status === 'idle' && !running}
                 >
-                  Show me
-                </button>
-                <button
-                  className="button"
-                  data-testid="type-note"
-                  onClick={() => void runScenario('type-note')}
-                  disabled={!canRun}
-                >
-                  Type a note
-                </button>
-                <button
-                  className="button"
-                  data-testid="approval-demo"
-                  onClick={() => void runScenario('approval')}
-                  disabled={!canRun}
-                >
-                  Approval demo
-                </button>
-                <button
-                  className="button"
-                  data-testid="prompt-injection-demo"
-                  onClick={() => void runScenario('prompt-injection')}
-                  disabled={!canRun}
-                >
-                  Prompt-injection demo
+                  <Icon name="stop" size={15} />
+                  Stop session
                 </button>
               </div>
-            </>
-          ) : null}
 
-          <div className="divider" />
-
-          <div className="panel-heading">
-            <span>Plan &amp; transcript</span>
-            <span className="eyebrow">live state</span>
-          </div>
-          {session.plan ? (
-            <article className="plan-card" data-testid="plan">
-              <div className="eyebrow">{session.plan.id}</div>
-              <h2>{session.plan.title}</h2>
-              <p className="muted">{session.plan.summary}</p>
-              {session.plan.warnings.length > 0 && (
-                <div className="warning" data-testid="plan-warning">
-                  {session.plan.warnings.map((warning) => (
-                    <div key={warning}>{warning}</div>
-                  ))}
+              <div className="meter-card">
+                <div className="meter-head">
+                  <span>Session time</span>
+                  <span className="meter-value" data-testid="session-timer">
+                    {formatClock(elapsed)} / {formatClock(budgetSeconds)}
+                  </span>
                 </div>
-              )}
-              <ol className="steps">
-                {session.plan.steps.map((step, index) => {
-                  const result = stepResults[step.id];
-                  return (
-                    <li
-                      key={step.id}
-                      className={
-                        index === session.stepIndex && isBusy(session.status)
-                          ? 'step active'
-                          : 'step'
-                      }
-                    >
-                      <div>
-                        <span className="step-kind">{step.kind}</span>
-                        <span>{step.label}</span>
-                        {requiresApproval(step) ? <span className="badge">approval</span> : null}
-                      </div>
-                      {step.target ? (
-                        <div className="step-target">Target: {describeTarget(step.target)}</div>
-                      ) : null}
-                      {step.verification ? (
-                        <div className="step-target">
-                          Verify: {describeVerification(step.verification)}
-                        </div>
-                      ) : null}
-                      {result ? (
-                        <div
-                          className={`step-result ${
-                            result.ok && result.verified ? 'step-result-ok' : 'step-result-bad'
-                          }`}
-                        >
-                          {result.ok && result.verified
-                            ? 'Verified'
-                            : result.ok
-                              ? 'Unverified'
-                              : 'Failed'}
-                          {result.source ? ` · ${sourceLabel(result.source)}` : ''} — {result.detail}
-                        </div>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ol>
-            </article>
-          ) : (
-            <div className="empty-plan">
-              <p>No plan yet.</p>
-              <p className="muted">
-                Describe a task and press Plan &amp; run. Lumen observes first, shows the plan, and
-                pauses on send/delete steps for approval in Drive mode.
-              </p>
-            </div>
-          )}
-
-          {session.error ? (
-            <div className="error" data-testid="error">
-              <div>{session.error}</div>
-              <div className="error-hint">
-                Check the action log, adjust the request or settings, then press Plan &amp; run to
-                try again.
-              </div>
-            </div>
-          ) : null}
-
-          <div className="divider" />
-
-          <div className="panel-heading">
-            <span>Action log</span>
-            <span className="eyebrow" data-testid="overlay-status">
-              {overlayOn ? 'overlay on' : 'overlay off'}
-            </span>
-          </div>
-          <div className="log-list" data-testid="action-log" role="log" aria-live="polite">
-            {logs.length === 0 ? (
-              <div className="muted">No events yet.</div>
-            ) : (
-              logs.map((entry) => (
-                <div key={entry.id} className={`log-entry log-${entry.level}`}>
-                  <span className="log-time">{entry.time}</span>
-                  <span className="log-message">{entry.message}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-
-        <aside className="panel right-panel">
-          <div className="panel-heading">
-            <span>Controls &amp; scratch</span>
-            <span className="eyebrow">local only</span>
-          </div>
-
-          <div className="meter">
-            <div className="meter-top">
-              <span>Session time</span>
-              <span data-testid="session-timer">
-                {formatClock(elapsed)} / {formatClock(budgetSeconds)}
-              </span>
-            </div>
-            <div className="meter-bar">
-              <div
-                className={`meter-fill ${budgetExceeded ? 'meter-over' : ''}`}
-                style={{ width: `${Math.min(100, Math.round((elapsed / Math.max(1, budgetSeconds)) * 100))}%` }}
-              />
-            </div>
-            <small className={budgetExceeded ? 'danger' : 'muted'}>
-              {budgetExceeded
-                ? 'Mock budget reached — stop, reset, or continue at your own pace.'
-                : 'Local timer only; Lumen does not enforce a hard stop on the budget.'}
-            </small>
-          </div>
-
-          <label className="field">
-            <span>Scratch field (safe typing target)</span>
-            <textarea
-              ref={scratchRef}
-              data-testid="scratch"
-              value={scratch}
-              onChange={(event) => updateScratch(event.target.value)}
-              rows={4}
-              placeholder="The driver smoke test and scripted note type here."
-            />
-          </label>
-
-          <div className="divider" />
-
-          <div className="panel-heading">
-            <span>Updates</span>
-            <span className="eyebrow">
-              {updateState ? updateChannelLabel(updateState.channel) : updateChannelLabel(updateChannel)}
-            </span>
-          </div>
-          <div className="update-card" data-testid="update-status">
-            <div className="update-head">
-              <strong>{updateState ? phaseLabel(updateState.phase) : 'Idle'}</strong>
-              <span className="muted">v{updateState?.currentVersion ?? '—'}</span>
-            </div>
-            <div className="muted" data-testid="update-message">
-              {updateState?.message ??
-                'Signed stable/beta updates are checked when idle and pause during an active session.'}
-            </div>
-            {updateAvailableVersion ? (
-              <div className="meta-line">
-                Feed: {updateAvailableVersion}
-                {updateReleaseTag ? ` · ${updateReleaseTag}` : ''}
-                {typeof updateRolloutPercent === 'number'
-                  ? ` · rollout ${updateRolloutPercent}% (bucket ${updateRolloutBucket ?? 0}%)`
-                  : ''}
-              </div>
-            ) : null}
-            {updateArtifactName ? (
-              <div className="meta-line">
-                Artifact: {updateArtifactName}
-                {updateArtifactPath ? ` · ${updateArtifactPath}` : ''}
-              </div>
-            ) : null}
-            {updateLastUpdate ? (
-              <div className="meta-line">
-                Last update: {updateLastUpdate.version}
-                {updateLastUpdate.healthyAt ? ' · health check passed' : ' · awaiting post-update health check'}
-              </div>
-            ) : null}
-            {updateLastRollback ? (
-              <div className="meta-line">
-                Last rollback:{' '}
-                {`${updateLastRollback.from} → ${updateLastRollback.to} (${updateLastRollback.reason})`}
-              </div>
-            ) : null}
-            {sessionActive && canInstallUpdate ? (
-              <div className="step-target">Update paused while a session is active.</div>
-            ) : null}
-            {updateState && updateState.installSupported === false ? (
-              <div className="step-target">
-                Non-AppImage build: the verified .deb is saved for your package manager.
-              </div>
-            ) : null}
-          </div>
-          <div className="row wrap update-actions">
-            <button
-              className="button"
-              data-testid="update-check"
-              onClick={() => void checkForUpdates()}
-              disabled={updateBusy}
-            >
-              Check for updates
-            </button>
-            <button
-              className="button primary"
-              data-testid="update-install"
-              onClick={() => void installUpdate()}
-              disabled={!canInstallUpdate || updateBusy}
-            >
-              {installUpdateLabel}
-            </button>
-            {updateState?.requiresRestart ? (
-              <button
-                className="button"
-                data-testid="update-restart"
-                onClick={() => void restartForUpdate()}
-              >
-                Restart now
-              </button>
-            ) : null}
-            {updateState?.canRollback ? (
-              <button
-                className="button"
-                data-testid="update-rollback"
-                onClick={() => void rollbackUpdate()}
-                disabled={updateBusy}
-              >
-                Roll back
-              </button>
-            ) : null}
-          </div>
-          <small className="muted">
-            Updates verify SHA-256, SHA-512, and the Ed25519 artifact signature before replacing an
-            AppImage. Rollout is bucketed per install; updates never run during an active session.
-          </small>
-
-          <div className="divider" />
-
-          <div className="panel-heading">
-            <span>Settings</span>
-            <span className="eyebrow">{settingsLoaded ? 'loaded' : 'loading'}</span>
-          </div>
-          <label className="field">
-            <span>Update channel</span>
-            <select
-              data-testid="update-channel"
-              value={updateChannel}
-              onChange={(event) => setUpdateChannel(event.target.value as UpdateChannel)}
-              disabled={controlsBusy}
-            >
-              <option value="stable">Stable</option>
-              <option value="beta">Beta</option>
-            </select>
-            <small>
-              Stable ships normal releases; beta receives pre-releases. Save settings to apply the
-              channel.
-            </small>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              data-testid="auto-update"
-              checked={autoUpdate}
-              onChange={(event) => setAutoUpdate(event.target.checked)}
-            />
-            <span>Auto-update when idle</span>
-          </label>
-          <label className="field">
-            <span>Gemini API key</span>
-            <input
-              type="password"
-              data-testid="gemini-key"
-              value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
-              placeholder="Only needed for the Gemini planner"
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <small>Stored locally in the app's settings file. Never logged. No OpenAI key is used.</small>
-          </label>
-          {provider === 'opencode' ? (
-            <>
-              <label className="field">
-                <span>OpenCode API key</span>
-                <input
-                  type="password"
-                  data-testid="opencode-key"
-                  value={opencodeApiKey}
-                  onChange={(event) => setOpencodeApiKey(event.target.value)}
-                  placeholder="Only needed for the OpenCode planner"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <small>
-                  Stored locally in the app's settings file. Never logged. Sent only as a Bearer
-                  token to OpenCode Console.
-                </small>
-              </label>
-              <label className="field">
-                <span>OpenCode model ID</span>
-                <input
-                  type="text"
-                  data-testid="opencode-model"
-                  value={opencodeModel}
-                  onChange={(event) => setOpencodeModel(event.target.value)}
-                  placeholder={DEFAULT_OPENCODE_MODEL}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <small>
-                  Default <code>{DEFAULT_OPENCODE_MODEL}</code> (non-OpenAI). Refresh to load the
-                  chat models your OpenCode key can use.
-                </small>
-              </label>
-              <div className="row wrap">
-                <button
-                  className="button"
-                  data-testid="opencode-refresh-models"
-                  onClick={() => void refreshOpenCodeModels()}
-                  disabled={opencodeModelsLoading}
-                >
-                  {opencodeModelsLoading ? 'Refreshing models…' : 'Refresh OpenCode models'}
-                </button>
-                {opencodeModels.length > 0 ? (
-                  <select
-                    data-testid="opencode-model-select"
-                    aria-label="OpenCode model"
-                    value={
-                      opencodeModels.some((model) => model.id === opencodeModel)
-                        ? opencodeModel
-                        : ''
-                    }
-                    onChange={(event) => {
-                      if (event.target.value) setOpencodeModel(event.target.value);
-                    }}
-                    disabled={controlsBusy}
-                  >
-                    <option value="">Choose a loaded model…</option>
-                    {opencodeModels.map((model) => (
-                      <option key={model.id} value={model.id}>
-                        {model.name && model.name !== model.id
-                          ? `${model.name} (${model.id})`
-                          : model.id}
-                        {model.ownedBy ? ` · ${model.ownedBy}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-              </div>
-              {opencodeModelsMessage ? (
-                <small className="muted" data-testid="opencode-models-message">
-                  {opencodeModelsMessage}
-                </small>
-              ) : null}
-              {opencodeModelsError ? (
-                <small className="danger" data-testid="opencode-models-error">
-                  {opencodeModelsError}
-                </small>
-              ) : null}
-            </>
-          ) : null}
-
-          <div className="divider" />
-
-          <div className="panel-heading">
-            <span>Custom AI providers</span>
-            <span className="eyebrow">local profiles</span>
-          </div>
-          <small className="muted">
-            Add OpenAI-style chat-completions or Gemini-style generateContent endpoints. Profiles
-            and keys stay in the local settings file and are never logged. Click Save settings to
-            persist profile changes.
-          </small>
-          {customProviders.length === 0 ? (
-            <div className="meta-line" data-testid="custom-provider-empty">
-              No custom provider profiles yet.
-            </div>
-          ) : (
-            <div className="stack" data-testid="custom-provider-list">
-              {customProviders.map((profile) => {
-                const active = profile.id === customProviderId;
-                const inUse = active && provider === 'custom';
-                return (
+                <div className="meter-track">
                   <div
-                    className="update-card"
-                    key={profile.id}
-                    data-testid="custom-provider-row"
-                    data-profile-id={profile.id}
+                    className={`meter-fill ${budgetExceeded ? 'is-over' : ''}`}
+                    style={{
+                      width: `${Math.min(100, Math.round((elapsed / Math.max(1, budgetSeconds)) * 100))}%`
+                    }}
+                  />
+                </div>
+                <p className={`meter-note ${budgetExceeded ? 'is-warning' : ''}`}>
+                  {budgetExceeded
+                    ? 'Mock budget reached. Stop or reset when ready.'
+                    : 'Local timer only. Lumen does not enforce a hard stop.'}
+                </p>
+              </div>
+
+              <section className="sidebar-group" aria-label="Run setup">
+                <div className="group-head">
+                  <h3>Run setup</h3>
+                  <Icon name="sliders" size={15} />
+                </div>
+
+                <label className="field">
+                  <span>Mode</span>
+                  <div className="select-wrap">
+                    <select
+                      data-testid="mode-select"
+                      value={session.mode}
+                      onChange={(event) =>
+                        dispatch({ type: 'SET_MODE', mode: event.target.value as SessionMode })
+                      }
+                      disabled={controlsBusy}
+                    >
+                      <option value="read-only">Read only</option>
+                      <option value="dry-run">Dry run</option>
+                      <option value="drive">Drive</option>
+                    </select>
+                    <Icon name="chevronDown" size={14} className="select-caret" />
+                  </div>
+                  <small>{modeLabel(session.mode)}</small>
+                  <small>{modeHint(session.mode)}</small>
+                </label>
+
+                <label className="field">
+                  <span>Planner</span>
+                  <div className="select-wrap">
+                    <select
+                      data-testid="provider-select"
+                      value={provider}
+                      onChange={(event) => {
+                        const next = event.target.value as ProviderId;
+                        setProvider(next);
+                        if (next === 'custom' && !customProviderId && customProviders.length > 0) {
+                          setCustomProviderId(customProviders[0].id);
+                        }
+                      }}
+                      disabled={controlsBusy}
+                    >
+                      <option value="gemini">Gemini 4 Neon (live text planner)</option>
+                      <option value="opencode">OpenCode Console (text planner)</option>
+                      <option value="custom">Custom AI provider (profile)</option>
+                      <option value="scripted">Scripted test mode (offline)</option>
+                    </select>
+                    <Icon name="chevronDown" size={14} className="select-caret" />
+                  </div>
+                  <small>{providerHint}</small>
+                </label>
+
+                <label className="field">
+                  <span>Action driver</span>
+                  <div className="select-wrap">
+                    <select
+                      data-testid="driver-select"
+                      value={driverSetting}
+                      onChange={(event) =>
+                        setDriverSetting(event.target.value as Settings['driver'])
+                      }
+                      disabled={controlsBusy}
+                    >
+                      <option value="auto">Auto (xdotool when available)</option>
+                      <option value="xdotool">xdotool</option>
+                      <option value="fixture">Fixture (tests)</option>
+                    </select>
+                    <Icon name="chevronDown" size={14} className="select-caret" />
+                  </div>
+                  <small>
+                    xdotool drives real X11 mouse and keyboard input. Fixture mode simulates
+                    actions for CI.
+                  </small>
+                </label>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={overlayEnabled}
+                    onChange={(event) => setOverlayEnabled(event.target.checked)}
+                  />
+                  <span>Allow overlay highlights</span>
+                </label>
+
+                <label className="field field-inline">
+                  <span>Mock budget (minutes)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={480}
+                    value={budgetMinutes}
+                    onChange={(event) =>
+                      setBudgetMinutes(
+                        Math.max(1, Math.min(480, Number(event.target.value) || 1))
+                      )
+                    }
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  className="button button-quiet full-width"
+                  data-testid="driver-smoke"
+                  onClick={() => void driverSmoke()}
+                  disabled={running}
+                >
+                  <Icon name="terminal" size={16} />
+                  Driver smoke test
+                </button>
+                <p className="field-note">
+                  Moves the cursor and types into the scratch field to check the selected driver.
+                </p>
+              </section>
+
+              <section className="sidebar-group capture-group" aria-label="Live capture">
+                <div className="group-head">
+                  <h3>Live capture</h3>
+                  <span className="group-badge">{captureFrame?.mode ?? 'off'}</span>
+                </div>
+                <div className={`capture-frame ${captureOn ? 'is-live' : ''}`}>
+                  {captureFrame ? (
+                    <img
+                      data-testid="capture-preview"
+                      src={captureFrame.dataUrl}
+                      alt="Desktop preview"
+                    />
+                  ) : (
+                    <div className="capture-empty">
+                      <Icon name="camera" size={24} />
+                      <span>Start capture to see the desktop preview.</span>
+                    </div>
+                  )}
+                </div>
+                <div className="capture-meta">
+                  <span data-testid="capture-status">
+                    {captureFrame
+                      ? `${captureFrame.sourceName} · ${captureFrame.width}×${captureFrame.height}`
+                      : captureOn
+                        ? 'Waiting for the first frame…'
+                        : 'No capture yet'}
+                  </span>
+                  <span className="capture-mode-label">
+                    <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span> capture
+                    path
+                  </span>
+                </div>
+                <div className="row gap-sm">
+                  <button
+                    type="button"
+                    className="button button-quiet flex-1"
+                    data-testid="start-capture"
+                    onClick={() => void startCapture()}
+                    disabled={captureOn || running}
                   >
-                    <div className="update-head">
-                      <strong>{profile.name}</strong>
-                      {inUse ? (
-                        <span className="badge">in use</span>
-                      ) : active ? (
-                        <span className="badge">selected</span>
+                    <Icon name="camera" size={16} />
+                    Start capture
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet flex-1"
+                    data-testid="stop-capture"
+                    onClick={() => void stopCapture()}
+                    disabled={!captureOn}
+                  >
+                    <Icon name="stop" size={13} />
+                    Stop capture
+                  </button>
+                </div>
+                <p className="field-note">
+                  Continuous preview. Raw frames are never written to disk.
+                </p>
+              </section>
+
+              <section className="sidebar-group" aria-label="Scratch field">
+                <div className="group-head">
+                  <h3>Scratch field</h3>
+                  <span className="group-badge">safe target</span>
+                </div>
+                <label className="field">
+                  <span>Lumen scratch field</span>
+                  <textarea
+                    ref={scratchRef}
+                    data-testid="scratch"
+                    value={scratch}
+                    onChange={(event) => updateScratch(event.target.value)}
+                    rows={4}
+                    placeholder="The driver smoke test and scripted note type here."
+                  />
+                  <small>The driver smoke test and typed notes land in this field.</small>
+                </label>
+              </section>
+
+              <div className="sidebar-note">
+                <Icon name="shield" size={16} />
+                <p>
+                  Stop or press Esc twice to halt. Send and delete actions wait for approval in
+                  Drive mode. Keep password managers closed while capturing.
+                </p>
+              </div>
+            </aside>
+
+            <section className="session-workspace" aria-label="Plan and transcript">
+              <header className="workspace-head">
+                <div>
+                  <span className="section-label">Plan a session</span>
+                  <h1>What should Lumen do?</h1>
+                  <p className="workspace-lead">
+                    Describe one task in plain language. Lumen observes the desktop, drafts a
+                    semantic plan, pauses for approval on send or delete, then verifies each step.
+                  </p>
+                </div>
+                <div className="planner-chip" aria-label="Selected planner">
+                  <span className="planner-chip-icon">
+                    <Icon
+                      name={
+                        provider === 'scripted' ? 'terminal' : provider === 'custom' ? 'plug' : 'spark'
+                      }
+                      size={18}
+                    />
+                  </span>
+                  <div>
+                    <span className="planner-chip-label">Planner</span>
+                    <strong>{providerLabel}</strong>
+                  </div>
+                </div>
+              </header>
+
+              <form
+                className="composer"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void runPlan();
+                }}
+              >
+                <label className="composer-label" htmlFor="request-input">
+                  Task
+                </label>
+                <textarea
+                  id="request-input"
+                  data-testid="request-input"
+                  className="composer-input"
+                  value={request}
+                  onChange={(event) => setRequest(event.target.value)}
+                  rows={3}
+                  placeholder='e.g. Click OK, or type "hello" into the scratch field'
+                  disabled={running}
+                />
+                <div className="composer-helper">
+                  <p>{requestHelper}</p>
+                  {provider === 'gemini' && !apiKey ? (
+                    <p className="helper-warn">
+                      Gemini uses the key saved in Settings (or a GEMINI_API_KEY environment
+                      variable).
+                    </p>
+                  ) : null}
+                  {provider === 'opencode' && !opencodeApiKey ? (
+                    <p className="helper-warn">
+                      OpenCode uses the key saved in Settings (or an OPENCODE_API_KEY environment
+                      variable).
+                    </p>
+                  ) : null}
+                  {provider === 'custom' && !selectedCustomProfile ? (
+                    <p className="helper-warn">
+                      Select or add a custom provider profile in Settings.
+                    </p>
+                  ) : null}
+                  {missingRequest ? (
+                    <p className="helper-warn">Enter a request to enable Plan &amp; run.</p>
+                  ) : null}
+                </div>
+                <div className="composer-actions">
+                  <button
+                    type="submit"
+                    className="button primary button-large"
+                    data-testid="plan-run"
+                    disabled={!canRun || missingRequest}
+                  >
+                    <Icon name="play" size={17} />
+                    {running && session.status === 'planning' ? 'Planning…' : 'Plan & run'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    data-testid="push-to-talk"
+                    onPointerDown={voicePlaceholderDown}
+                    onPointerUp={voicePlaceholderUp}
+                    onPointerLeave={() => setVoiceListening(false)}
+                  >
+                    <Icon name="mic" size={17} />
+                    {voiceListening ? 'Listening…' : 'Hold to talk (placeholder)'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    data-testid="overlay-toggle"
+                    onClick={() => void toggleOverlay()}
+                  >
+                    <Icon name={overlayOn ? 'eyeOff' : 'eye'} size={17} />
+                    {overlayOn ? 'Hide overlay' : 'Show overlay'}
+                  </button>
+                </div>
+              </form>
+
+              {scriptedMode ? (
+                <section className="scenario-strip" aria-label="Scripted scenarios">
+                  <div className="strip-head">
+                    <div>
+                      <h2>Scripted scenarios</h2>
+                      <p>Deterministic plans for demos and offline tests. No network or API key.</p>
+                    </div>
+                    <span className="badge-soft">offline</span>
+                  </div>
+                  <div className="scenario-grid">
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      data-testid="show-me"
+                      onClick={() => void runScenario('show-me')}
+                      disabled={!canRun}
+                    >
+                      <Icon name="eye" size={16} />
+                      Show me
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      data-testid="type-note"
+                      onClick={() => void runScenario('type-note')}
+                      disabled={!canRun}
+                    >
+                      <Icon name="edit" size={16} />
+                      Type a note
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      data-testid="approval-demo"
+                      onClick={() => void runScenario('approval')}
+                      disabled={!canRun}
+                    >
+                      <Icon name="shield" size={16} />
+                      Approval demo
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      data-testid="prompt-injection-demo"
+                      onClick={() => void runScenario('prompt-injection')}
+                      disabled={!canRun}
+                    >
+                      <Icon name="alert" size={16} />
+                      Prompt-injection demo
+                    </button>
+                  </div>
+                </section>
+              ) : null}
+
+              {observation && observationCounts ? (
+                <section className="observation-panel" data-testid="observation">
+                  <div className="observation-head">
+                    <div>
+                      <span className="section-label">Latest observation</span>
+                      <h2>
+                        {observation.activeWindow
+                          ? truncate(observation.activeWindow.title, 64)
+                          : 'No active window detected'}
+                      </h2>
+                      {observation.activeWindow ? (
+                        <p>{observation.activeWindow.app}</p>
                       ) : null}
                     </div>
-                    <div className="meta-line">
-                      {profile.format === 'openai'
-                        ? 'OpenAI-style chat completions'
-                        : 'Gemini-style generateContent'}
-                      {' · '}
-                      {profile.model}
-                    </div>
-                    <div className="row wrap">
-                      <button
-                        className="button"
-                        data-testid="custom-provider-use"
-                        onClick={() => useCustomProfile(profile)}
-                        disabled={controlsBusy || inUse}
+                    <div className="observation-chips">
+                      <span
+                        className={`chip ${
+                          observation.accessibility === 'ready' ? 'chip-ok' : 'chip-warn'
+                        }`}
                       >
-                        {inUse ? 'Selected' : 'Use'}
-                      </button>
-                      <button
-                        className="button"
-                        data-testid="custom-provider-edit"
-                        onClick={() => openCustomEditor(profile)}
-                        disabled={controlsBusy || customTestBusy}
+                        Accessibility: {observation.accessibility}
+                      </span>
+                      <span
+                        className={`chip ${observation.ocr === 'ready' ? 'chip-ok' : 'chip-warn'}`}
                       >
-                        Edit
-                      </button>
-                      <button
-                        className="button"
-                        data-testid="custom-provider-delete"
-                        onClick={() => deleteCustomProfile(profile.id)}
-                        disabled={controlsBusy || customTestBusy}
-                      >
-                        Delete
-                      </button>
+                        OCR: {observation.ocr}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-          <button
-            className="button"
-            data-testid="custom-provider-add"
-            onClick={() => openCustomEditor(null)}
-            disabled={controlsBusy || customTestBusy}
+                  <div className="observation-stats">
+                    <span>
+                      <strong>{observationCounts.accessibility}</strong> accessibility targets
+                    </span>
+                    <span>
+                      <strong>{observationCounts.ocr}</strong> OCR targets
+                    </span>
+                    <span>
+                      <strong>{observation.targets.length}</strong> total
+                    </span>
+                  </div>
+                  {observation.targets.length > 0 ? (
+                    <div className="observation-targets" data-testid="observation-targets">
+                      {observation.targets
+                        .slice(0, 8)
+                        .map(
+                          (target) =>
+                            `${truncate(target.label, 40)} (${target.role}, ${sourceLabel(target.source)})`
+                        )
+                        .join(' · ')}
+                      {observation.targets.length > 8 ? ' …' : ''}
+                    </div>
+                  ) : null}
+                  {observation.notice ? (
+                    <p className="observation-notice">{observation.notice}</p>
+                  ) : null}
+                </section>
+              ) : (
+                <div className="observation-placeholder">
+                  <Icon name="eye" size={18} />
+                  <span>Observation details appear here after the first run starts.</span>
+                </div>
+              )}
+
+              {session.error ? (
+                <div className="error-panel" data-testid="error" role="alert">
+                  <span className="error-icon">
+                    <Icon name="alert" size={20} />
+                  </span>
+                  <div>
+                    <strong>{session.error}</strong>
+                    <p>
+                      Check the transcript or settings, adjust the request, then press Plan &amp;
+                      run to try again.
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="workbench">
+                <section className="plan-panel" aria-label="Plan" aria-busy={planLoading}>
+                  <div className="panel-bar">
+                    <div className="panel-title">
+                      <Icon name="list" size={18} />
+                      <h2>Plan</h2>
+                    </div>
+                    <span className="panel-meta">
+                      {session.plan ? `${session.plan.steps.length} steps` : 'Not planned yet'}
+                    </span>
+                  </div>
+
+                  {session.plan ? (
+                    <article className="plan-card" data-testid="plan">
+                      <div className="plan-header">
+                        <span className="plan-id">{session.plan.id}</span>
+                        <h3>{session.plan.title}</h3>
+                        <p>{session.plan.summary}</p>
+                      </div>
+                      {session.plan.warnings.length > 0 && (
+                        <div className="plan-warnings" data-testid="plan-warning">
+                          {session.plan.warnings.map((warning) => (
+                            <div className="warning-line" key={warning}>
+                              <Icon name="alert" size={15} />
+                              <span>{warning}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <ol className="plan-steps">
+                        {session.plan.steps.map((step, index) => {
+                          const result = stepResults[step.id];
+                          const active = index === session.stepIndex && isBusy(session.status);
+                          return (
+                            <li
+                              key={step.id}
+                              className={`plan-step ${active ? 'is-active' : ''} ${
+                                result ? (result.ok && result.verified ? 'is-ok' : 'is-bad') : ''
+                              }`}
+                            >
+                              <span className="step-index" aria-hidden="true">
+                                {index + 1}
+                              </span>
+                              <div className="step-body">
+                                <div className="step-head">
+                                  <span className="step-kind">{step.kind}</span>
+                                  <strong>{step.label}</strong>
+                                  {requiresApproval(step) ? (
+                                    <span className="badge-soft badge-approval">approval</span>
+                                  ) : null}
+                                </div>
+                                {step.target ? (
+                                  <div className="step-detail">
+                                    Target: {describeTarget(step.target)}
+                                  </div>
+                                ) : null}
+                                {step.verification ? (
+                                  <div className="step-detail">
+                                    Verify: {describeVerification(step.verification)}
+                                  </div>
+                                ) : null}
+                                {result ? (
+                                  <div
+                                    className={`step-result ${
+                                      result.ok && result.verified ? 'is-ok' : 'is-bad'
+                                    }`}
+                                  >
+                                    {result.ok && result.verified
+                                      ? 'Verified'
+                                      : result.ok
+                                        ? 'Unverified'
+                                        : 'Failed'}
+                                    {result.source ? ` · ${sourceLabel(result.source)}` : ''} —{' '}
+                                    {result.detail}
+                                  </div>
+                                ) : null}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </article>
+                  ) : session.error ? (
+                    <div className="empty-state empty-state-compact">
+                      <span className="empty-icon">
+                        <Icon name="alert" size={20} />
+                      </span>
+                      <h3>No plan produced</h3>
+                      <p>
+                        The last request stopped before Lumen could return a plan. The message above
+                        explains what to fix.
+                      </p>
+                    </div>
+                  ) : planLoading ? (
+                    <div className="plan-loading" role="status" aria-live="polite">
+                      <span className="spinner" aria-hidden="true" />
+                      <div>
+                        <strong>
+                          {session.status === 'planning'
+                            ? `Planning with ${providerLabel}…`
+                            : 'Observing the desktop…'}
+                        </strong>
+                        <p>
+                          {session.status === 'planning'
+                            ? 'Lumen is turning the observation into a short, verifiable plan.'
+                            : 'Accessibility first, OCR fallback. No screenshot is uploaded.'}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="empty-state">
+                      <span className="empty-icon">
+                        <Icon name="spark" size={22} />
+                      </span>
+                      <h3>No plan yet</h3>
+                      <p>
+                        Describe a task above and press <strong>Plan &amp; run</strong>. Lumen will
+                        observe the desktop first and show exactly what it intends to do.
+                      </p>
+                      {scriptedMode ? (
+                        <p className="empty-hint">
+                          Scripted mode is active; try one of the demos above for an offline plan.
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </section>
+
+                <section className="transcript-panel" aria-label="Transcript">
+                  <div className="panel-bar">
+                    <div className="panel-title">
+                      <Icon name="terminal" size={18} />
+                      <h2>Transcript</h2>
+                    </div>
+                    <span className="panel-meta">{logs.length} events</span>
+                  </div>
+                  <div
+                    className="log-list"
+                    data-testid="action-log"
+                    role="log"
+                    aria-live="polite"
+                  >
+                    {logs.length === 0 ? (
+                      <div className="empty-state empty-state-compact">
+                        <span className="empty-icon">
+                          <Icon name="terminal" size={20} />
+                        </span>
+                        <h3>No events yet</h3>
+                        <p>
+                          Session steps, approvals, and verification results will appear here as
+                          they happen.
+                        </p>
+                      </div>
+                    ) : (
+                      logs.map((entry) => (
+                        <div key={entry.id} className={`log-entry log-${entry.level}`}>
+                          <span className="log-time">{entry.time}</span>
+                          <span className="log-level" aria-hidden="true">
+                            <Icon
+                              name={entry.level === 'info' ? 'check' : 'alert'}
+                              size={13}
+                            />
+                          </span>
+                          <span className="log-message">{entry.message}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </section>
+              </div>
+            </section>
+          </div>
+        ) : (
+          <div
+            id="view-panel-settings"
+            role="tabpanel"
+            aria-labelledby="view-tab-settings"
+            className="settings-layout"
           >
-            Add custom provider
-          </button>
-          {customDraft ? (
-            <div className="update-card" data-testid="custom-provider-editor">
-              <div className="update-head">
-                <strong>{customDraft.id ? 'Edit custom provider' : 'New custom provider'}</strong>
-                <span className="muted">stored locally</span>
+            <header className="settings-head">
+              <div>
+                <span className="section-label">Settings</span>
+                <h1>Planners, keys, and updates</h1>
+                <p className="workspace-lead">
+                  Everything here stays on this machine. Keys and profiles live in the local
+                  settings file and are never logged.
+                </p>
               </div>
-              <label className="field">
-                <span>Profile name</span>
-                <input
-                  type="text"
-                  data-testid="custom-provider-name"
-                  value={customDraft.name}
-                  onChange={(event) => patchCustomDraft({ name: event.target.value })}
-                  placeholder="My planner"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label className="field">
-                <span>Base URL</span>
-                <input
-                  type="text"
-                  data-testid="custom-provider-base-url"
-                  value={customDraft.baseUrl}
-                  onChange={(event) => patchCustomDraft({ baseUrl: event.target.value })}
-                  placeholder={
-                    customDraft.format === 'openai'
-                      ? 'https://api.example.com/v1'
-                      : 'https://generativelanguage.googleapis.com/v1beta'
-                  }
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <small>
-                  {customDraft.format === 'openai'
-                    ? 'Lumen posts to <base URL>/chat/completions.'
-                    : 'Lumen posts to <base URL>/models/<model>:generateContent.'}
-                </small>
-              </label>
-              <label className="field">
-                <span>API key</span>
-                <input
-                  type="password"
-                  data-testid="custom-provider-api-key"
-                  value={customDraft.apiKey}
-                  onChange={(event) => patchCustomDraft({ apiKey: event.target.value })}
-                  placeholder="Optional for keyless local endpoints"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <small>Stored locally with the profile. Never logged.</small>
-              </label>
-              <label className="field">
-                <span>Model ID</span>
-                <input
-                  type="text"
-                  data-testid="custom-provider-model"
-                  value={customDraft.model}
-                  onChange={(event) => patchCustomDraft({ model: event.target.value })}
-                  placeholder="model-name"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label className="field">
-                <span>Request format</span>
-                <select
-                  data-testid="custom-provider-format"
-                  value={customDraft.format}
-                  onChange={(event) =>
-                    patchCustomDraft({ format: event.target.value as CustomProviderFormat })
-                  }
-                >
-                  <option value="openai">OpenAI-style chat completions</option>
-                  <option value="gemini">Gemini-style generateContent</option>
-                </select>
-              </label>
-              <label className="field">
-                <span>Optional headers (one per line)</span>
-                <textarea
-                  data-testid="custom-provider-headers"
-                  value={customDraft.headersText}
-                  onChange={(event) => patchCustomDraft({ headersText: event.target.value })}
-                  rows={3}
-                  placeholder={'Header-Name: value\nX-Custom: example'}
-                  spellCheck={false}
-                />
-                <small>
-                  Written as name: value. Header names and values stay local and are never logged.
-                </small>
-              </label>
-              {customFormError ? (
-                <div className="danger" data-testid="custom-provider-form-error">
-                  {customFormError}
-                </div>
-              ) : null}
-              {customTestResult ? (
-                <div
-                  className={`step-result ${
-                    customTestResult.ok ? 'step-result-ok' : 'step-result-bad'
+              <div className="settings-status-group">
+                <span className={`settings-loaded ${settingsLoaded ? 'is-ready' : ''}`}>
+                  <Icon name={settingsLoaded ? 'check' : 'refresh'} size={14} />
+                  {settingsLoaded ? 'Settings loaded' : 'Loading settings'}
+                </span>
+                <span
+                  className={`settings-save-status ${
+                    settingsSaveState === 'error'
+                      ? 'is-error'
+                      : settingsSaveState === 'saved'
+                        ? 'is-success'
+                        : ''
                   }`}
-                  data-testid="custom-provider-test-result"
+                  data-testid="settings-save-status"
+                  role="status"
+                  aria-live="polite"
                 >
-                  {customTestResult.message}
-                </div>
-              ) : null}
-              <div className="row wrap">
-                <button
-                  className="button primary"
-                  data-testid="custom-provider-save"
-                  onClick={() => saveCustomProfile()}
-                  disabled={controlsBusy || customTestBusy}
-                >
-                  Save profile
-                </button>
-                <button
-                  className="button"
-                  data-testid="custom-provider-test"
-                  onClick={() => void testCustomConnection()}
-                  disabled={controlsBusy || customTestBusy}
-                >
-                  {customTestBusy ? 'Testing connection…' : 'Test connection'}
-                </button>
-                <button
-                  className="button"
-                  data-testid="custom-provider-cancel"
-                  onClick={() => closeCustomEditor()}
-                  disabled={customTestBusy}
-                >
-                  Cancel
-                </button>
+                  {settingsSaveState === 'saving'
+                    ? 'Saving settings…'
+                    : settingsSaveState === 'saved'
+                      ? settingsSaveMessage || 'Settings saved.'
+                      : settingsSaveState === 'error'
+                        ? settingsSaveMessage || 'Could not save settings.'
+                        : 'Changes are saved with the Save settings button.'}
+                </span>
               </div>
+            </header>
+
+            <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+              <button
+                ref={providersTabRef}
+                type="button"
+                role="tab"
+                id="settings-tab-providers"
+                aria-selected={settingsTab === 'providers'}
+                aria-controls="settings-panel-providers"
+                tabIndex={settingsTab === 'providers' ? 0 : -1}
+                className={`settings-tab ${settingsTab === 'providers' ? 'is-active' : ''}`}
+                data-testid="settings-tab-providers"
+                onClick={() => setSettingsTab('providers')}
+                onKeyDown={(event) => handleSettingsTabKeyDown(event, 'providers')}
+              >
+                <Icon name="plug" size={16} />
+                Providers
+              </button>
+              <button
+                ref={updatesTabRef}
+                type="button"
+                role="tab"
+                id="settings-tab-updates"
+                aria-selected={settingsTab === 'updates'}
+                aria-controls="settings-panel-updates"
+                tabIndex={settingsTab === 'updates' ? 0 : -1}
+                className={`settings-tab ${settingsTab === 'updates' ? 'is-active' : ''}`}
+                data-testid="settings-tab-updates"
+                onClick={() => setSettingsTab('updates')}
+                onKeyDown={(event) => handleSettingsTabKeyDown(event, 'updates')}
+              >
+                <Icon name="download" size={16} />
+                Updates
+              </button>
             </div>
-          ) : null}
 
-          <div className="safety-note">
-            <strong>Prototype boundary.</strong> No raw frames are written to disk. Screen capture
-            may show sensitive content; keep password managers closed. Send/delete steps pause for
-            approval in Drive mode. Stop or Esc twice halts a session.
-          </div>
+            {settingsTab === 'providers' ? (
+              <div
+                id="settings-panel-providers"
+                role="tabpanel"
+                aria-labelledby="settings-tab-providers"
+                className="settings-panel"
+              >
+                <section className="settings-section">
+                  <div className="section-heading">
+                    <span className="section-label">Built-in planners</span>
+                    <h2>Gemini and OpenCode</h2>
+                    <p>
+                      Configure the built-in text planners. Gemini 4 Neon is the default; OpenCode
+                      Console uses the documented non-OpenAI default model.
+                    </p>
+                  </div>
+                  <div className="provider-grid">
+                    <article className="settings-card provider-card">
+                      <header className="card-heading">
+                        <span className="card-icon">
+                          <Icon name="spark" size={20} />
+                        </span>
+                        <div>
+                          <h3>Gemini 4 Neon</h3>
+                          <p>Text-only planner. No OpenAI model or key.</p>
+                        </div>
+                      </header>
+                      <label className="field">
+                        <span>Gemini API key</span>
+                        <input
+                          type="password"
+                          data-testid="gemini-key"
+                          value={apiKey}
+                          onChange={(event) => setApiKey(event.target.value)}
+                          placeholder="Only needed for the Gemini planner"
+                          autoComplete="off"
+                          spellCheck={false}
+                        />
+                        <small>
+                          Stored locally in the app&apos;s settings file. Never logged. A
+                          GEMINI_API_KEY environment variable also works.
+                        </small>
+                      </label>
+                    </article>
 
-          <div className="shortcut-note">
-            <div><kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> toggle session</div>
-            <div><kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd> stop</div>
-            <div><kbd>Esc</kbd> twice within 1 second stop (window focused)</div>
-          </div>
+                    <article className="settings-card provider-card">
+                      <header className="card-heading">
+                        <span className="card-icon">
+                          <Icon name="terminal" size={20} />
+                        </span>
+                        <div>
+                          <h3>OpenCode Console</h3>
+                          <p>
+                            OpenCode chat completions. Default {DEFAULT_OPENCODE_MODEL}{' '}
+                            (non-OpenAI).
+                          </p>
+                        </div>
+                      </header>
+                      <label className="field">
+                        <span>OpenCode API key</span>
+                        <input
+                          type="password"
+                          data-testid="opencode-key"
+                          value={opencodeApiKey}
+                          onChange={(event) => setOpencodeApiKey(event.target.value)}
+                          placeholder="Only needed for the OpenCode planner"
+                          autoComplete="off"
+                          spellCheck={false}
+                        />
+                        <small>
+                          Stored locally. Never logged. Sent only as a Bearer token to OpenCode
+                          Console.
+                        </small>
+                      </label>
+                      <div className="form-grid two">
+                        <label className="field">
+                          <span>Model ID</span>
+                          <input
+                            type="text"
+                            data-testid="opencode-model"
+                            value={opencodeModel}
+                            onChange={(event) => setOpencodeModel(event.target.value)}
+                            placeholder={DEFAULT_OPENCODE_MODEL}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                        </label>
+                        <div className="field field-action">
+                          <span>Available models</span>
+                          <button
+                            type="button"
+                            className="button button-quiet full-width"
+                            data-testid="opencode-refresh-models"
+                            onClick={() => void refreshOpenCodeModels()}
+                            disabled={opencodeModelsLoading}
+                          >
+                            <Icon name="refresh" size={15} />
+                            {opencodeModelsLoading ? 'Refreshing…' : 'Refresh models'}
+                          </button>
+                        </div>
+                      </div>
+                      {opencodeModels.length > 0 ? (
+                        <label className="field">
+                          <span>Loaded chat models</span>
+                          <div className="select-wrap">
+                            <select
+                              data-testid="opencode-model-select"
+                              aria-label="OpenCode model"
+                              value={
+                                opencodeModels.some((model) => model.id === opencodeModel)
+                                  ? opencodeModel
+                                  : ''
+                              }
+                              onChange={(event) => {
+                                if (event.target.value) setOpencodeModel(event.target.value);
+                              }}
+                              disabled={controlsBusy}
+                            >
+                              <option value="">Choose a loaded model…</option>
+                              {opencodeModels.map((model) => (
+                                <option key={model.id} value={model.id}>
+                                  {model.name && model.name !== model.id
+                                    ? `${model.name} (${model.id})`
+                                    : model.id}
+                                  {model.ownedBy ? ` · ${model.ownedBy}` : ''}
+                                </option>
+                              ))}
+                            </select>
+                            <Icon name="chevronDown" size={14} className="select-caret" />
+                          </div>
+                        </label>
+                      ) : null}
+                      {opencodeModelsMessage ? (
+                        <p className="notice notice-success" data-testid="opencode-models-message">
+                          {opencodeModelsMessage}
+                        </p>
+                      ) : null}
+                      {opencodeModelsError ? (
+                        <p className="notice notice-danger" data-testid="opencode-models-error">
+                          {opencodeModelsError}
+                        </p>
+                      ) : null}
+                      <p className="field-note">
+                        Default model: {DEFAULT_OPENCODE_MODEL}. Refresh to load the chat models
+                        your OpenCode key can use.
+                      </p>
+                    </article>
+                  </div>
+                </section>
 
-          <div className="footer-note">
-            Linux x64 · Electron · X11/XWayland · AT-SPI + OCR · action verification
+                <section className="settings-section">
+                  <div className="section-heading section-heading-row">
+                    <div>
+                      <span className="section-label">Custom AI providers</span>
+                      <h2>Bring your own endpoint</h2>
+                      <p>
+                        Add OpenAI-style chat-completions or Gemini-style generateContent
+                        endpoints. Profiles and keys stay local and are never logged.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="button primary"
+                      data-testid="custom-provider-add"
+                      onClick={() => openCustomEditor(null)}
+                      disabled={controlsBusy || customTestBusy}
+                    >
+                      <Icon name="plus" size={16} />
+                      Add custom provider
+                    </button>
+                  </div>
+
+                  <div className={`custom-layout ${customDraft ? 'is-editing' : ''}`}>
+                    <div className="custom-list">
+                      {customProviders.length === 0 ? (
+                        <div className="empty-state" data-testid="custom-provider-empty">
+                          <span className="empty-icon">
+                            <Icon name="plug" size={22} />
+                          </span>
+                          <h3>No custom providers yet</h3>
+                          <p>
+                            Add a profile to route planning to your own compatible endpoint.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="custom-profile-grid" data-testid="custom-provider-list">
+                          {customProviders.map((profile) => {
+                            const active = profile.id === customProviderId;
+                            const inUse = active && provider === 'custom';
+                            return (
+                              <article
+                                className="custom-profile-card"
+                                key={profile.id}
+                                data-testid="custom-provider-row"
+                                data-profile-id={profile.id}
+                              >
+                                <div className="custom-profile-head">
+                                  <span className="profile-icon">
+                                    <Icon name="plug" size={18} />
+                                  </span>
+                                  <div>
+                                    <h3>{profile.name}</h3>
+                                    <p>
+                                      {profile.format === 'openai'
+                                        ? 'OpenAI-style chat completions'
+                                        : 'Gemini-style generateContent'}
+                                      {' · '}
+                                      {profile.model}
+                                    </p>
+                                  </div>
+                                  {inUse ? (
+                                    <span className="badge badge-ok">in use</span>
+                                  ) : active ? (
+                                    <span className="badge">selected</span>
+                                  ) : null}
+                                </div>
+                                <div className="custom-profile-actions">
+                                  <button
+                                    type="button"
+                                    className="button button-quiet button-small"
+                                    data-testid="custom-provider-use"
+                                    onClick={() => useCustomProfile(profile)}
+                                    disabled={controlsBusy || inUse}
+                                  >
+                                    <Icon name={inUse ? 'check' : 'arrowRight'} size={14} />
+                                    {inUse ? 'Selected' : 'Use'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button button-quiet button-small"
+                                    data-testid="custom-provider-edit"
+                                    onClick={() => openCustomEditor(profile)}
+                                    disabled={controlsBusy || customTestBusy}
+                                  >
+                                    <Icon name="edit" size={14} />
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button button-quiet button-small"
+                                    data-testid="custom-provider-delete"
+                                    onClick={() => deleteCustomProfile(profile.id)}
+                                    disabled={controlsBusy || customTestBusy}
+                                  >
+                                    <Icon name="trash" size={14} />
+                                    Delete
+                                  </button>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {customDraft ? (
+                      <aside
+                        className="settings-card custom-editor"
+                        data-testid="custom-provider-editor"
+                        aria-label={
+                          customDraft.id ? 'Edit custom provider' : 'New custom provider'
+                        }
+                      >
+                        <div className="editor-head">
+                          <div>
+                            <span className="section-label">
+                              {customDraft.id ? 'Edit profile' : 'New profile'}
+                            </span>
+                            <h3>{customDraft.id ? customDraft.name || 'Custom provider' : 'Custom provider'}</h3>
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label="Close custom provider editor"
+                            onClick={() => closeCustomEditor()}
+                            disabled={customTestBusy}
+                          >
+                            <Icon name="x" size={18} />
+                          </button>
+                        </div>
+                        <div className="form-grid two">
+                          <label className="field">
+                            <span>Profile name</span>
+                            <input
+                              type="text"
+                              data-testid="custom-provider-name"
+                              value={customDraft.name}
+                              onChange={(event) => patchCustomDraft({ name: event.target.value })}
+                              placeholder="My planner"
+                              autoComplete="off"
+                              spellCheck={false}
+                            />
+                          </label>
+                          <label className="field">
+                            <span>Model ID</span>
+                            <input
+                              type="text"
+                              data-testid="custom-provider-model"
+                              value={customDraft.model}
+                              onChange={(event) => patchCustomDraft({ model: event.target.value })}
+                              placeholder="model-name"
+                              autoComplete="off"
+                              spellCheck={false}
+                            />
+                          </label>
+                        </div>
+                        <label className="field">
+                          <span>Base URL</span>
+                          <input
+                            type="text"
+                            data-testid="custom-provider-base-url"
+                            value={customDraft.baseUrl}
+                            onChange={(event) => patchCustomDraft({ baseUrl: event.target.value })}
+                            placeholder={
+                              customDraft.format === 'openai'
+                                ? 'https://api.example.com/v1'
+                                : 'https://generativelanguage.googleapis.com/v1beta'
+                            }
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <small>
+                            {customDraft.format === 'openai'
+                              ? 'Lumen posts to <base URL>/chat/completions.'
+                              : 'Lumen posts to <base URL>/models/<model>:generateContent.'}
+                          </small>
+                        </label>
+                        <div className="form-grid two">
+                          <label className="field">
+                            <span>API key</span>
+                            <input
+                              type="password"
+                              data-testid="custom-provider-api-key"
+                              value={customDraft.apiKey}
+                              onChange={(event) =>
+                                patchCustomDraft({ apiKey: event.target.value })
+                              }
+                              placeholder="Optional for keyless local endpoints"
+                              autoComplete="off"
+                              spellCheck={false}
+                            />
+                          </label>
+                          <label className="field">
+                            <span>Request format</span>
+                            <div className="select-wrap">
+                              <select
+                                data-testid="custom-provider-format"
+                                value={customDraft.format}
+                                onChange={(event) =>
+                                  patchCustomDraft({
+                                    format: event.target.value as CustomProviderFormat
+                                  })
+                                }
+                              >
+                                <option value="openai">OpenAI-style chat completions</option>
+                                <option value="gemini">Gemini-style generateContent</option>
+                              </select>
+                              <Icon name="chevronDown" size={14} className="select-caret" />
+                            </div>
+                          </label>
+                        </div>
+                        <label className="field">
+                          <span>Optional headers (one per line)</span>
+                          <textarea
+                            data-testid="custom-provider-headers"
+                            value={customDraft.headersText}
+                            onChange={(event) =>
+                              patchCustomDraft({ headersText: event.target.value })
+                            }
+                            rows={3}
+                            placeholder={'Header-Name: value\nX-Custom: example'}
+                            spellCheck={false}
+                          />
+                          <small>
+                            Written as name: value. Header names and values stay local and are never
+                            logged.
+                          </small>
+                        </label>
+                        {customFormError ? (
+                          <p className="notice notice-danger" data-testid="custom-provider-form-error">
+                            {customFormError}
+                          </p>
+                        ) : null}
+                        {customTestResult ? (
+                          <p
+                            className={`notice ${
+                              customTestResult.ok ? 'notice-success' : 'notice-danger'
+                            }`}
+                            data-testid="custom-provider-test-result"
+                          >
+                            <Icon name={customTestResult.ok ? 'check' : 'alert'} size={16} />
+                            <span>{customTestResult.message}</span>
+                          </p>
+                        ) : null}
+                        <div className="editor-actions">
+                          <button
+                            type="button"
+                            className="button primary"
+                            data-testid="custom-provider-save"
+                            onClick={() => saveCustomProfile()}
+                            disabled={controlsBusy || customTestBusy}
+                          >
+                            <Icon name="check" size={15} />
+                            Save profile
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            data-testid="custom-provider-test"
+                            onClick={() => void testCustomConnection()}
+                            disabled={controlsBusy || customTestBusy}
+                          >
+                            <Icon name="refresh" size={15} />
+                            {customTestBusy ? 'Testing connection…' : 'Test connection'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            data-testid="custom-provider-cancel"
+                            onClick={() => closeCustomEditor()}
+                            disabled={customTestBusy}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </aside>
+                    ) : null}
+                  </div>
+                </section>
+              </div>
+            ) : (
+              <div
+                id="settings-panel-updates"
+                role="tabpanel"
+                aria-labelledby="settings-tab-updates"
+                className="settings-panel"
+              >
+                <section className="settings-section">
+                  <div className="section-heading">
+                    <span className="section-label">Updates</span>
+                    <h2>Signed releases and channels</h2>
+                    <p>
+                      Signed stable and beta updates are checked while idle and pause during an
+                      active session.
+                    </p>
+                  </div>
+                  <div className="updates-layout">
+                    <article
+                      className={`settings-card update-card ${
+                        updateState?.phase === 'error' ? 'is-error' : ''
+                      }`}
+                      data-testid="update-status"
+                      aria-busy={updateBusy}
+                    >
+                      <div className="update-head">
+                        <span className="card-icon">
+                          <Icon name={updateIconName} size={20} />
+                        </span>
+                        <div>
+                          <span className="section-label">Update status</span>
+                          <strong className="update-phase">
+                            {updateState ? phaseLabel(updateState.phase) : 'Idle'}
+                          </strong>
+                          <span className="update-version">
+                            v{updateState?.currentVersion ?? '—'} ·{' '}
+                            {updateChannelLabel(updateState?.channel ?? updateChannel)} channel
+                          </span>
+                        </div>
+                      </div>
+                      <p className="update-message" data-testid="update-message">
+                        {updateState?.message ??
+                          'Signed stable/beta updates are checked when idle and pause during an active session.'}
+                      </p>
+                      <div className="update-details">
+                        {updateAvailableVersion ? (
+                          <div className="update-detail">
+                            Feed: {updateAvailableVersion}
+                            {updateReleaseTag ? ` · ${updateReleaseTag}` : ''}
+                            {typeof updateRolloutPercent === 'number'
+                              ? ` · rollout ${updateRolloutPercent}% (bucket ${updateRolloutBucket ?? 0}%)`
+                              : ''}
+                          </div>
+                        ) : null}
+                        {updateArtifactName ? (
+                          <div className="update-detail">
+                            Artifact: {updateArtifactName}
+                            {updateArtifactPath ? ` · ${updateArtifactPath}` : ''}
+                          </div>
+                        ) : null}
+                        {updateLastUpdate ? (
+                          <div className="update-detail">
+                            Last update: {updateLastUpdate.version}
+                            {updateLastUpdate.healthyAt
+                              ? ' · health check passed'
+                              : ' · awaiting post-update health check'}
+                          </div>
+                        ) : null}
+                        {updateLastRollback ? (
+                          <div className="update-detail">
+                            Last rollback:{' '}
+                            {`${updateLastRollback.from} → ${updateLastRollback.to} (${updateLastRollback.reason})`}
+                          </div>
+                        ) : null}
+                      </div>
+                      {sessionActive && canInstallUpdate ? (
+                        <p className="notice notice-warning">
+                          Update paused while a session is active.
+                        </p>
+                      ) : null}
+                      {updateState && updateState.installSupported === false ? (
+                        <p className="notice notice-info">
+                          Non-AppImage build: the verified .deb is saved for your package manager.
+                        </p>
+                      ) : null}
+                    </article>
+
+                    <aside className="settings-card update-controls">
+                      <header className="card-heading">
+                        <span className="card-icon">
+                          <Icon name="download" size={20} />
+                        </span>
+                        <div>
+                          <h3>Channel &amp; install</h3>
+                          <p>Choose a channel, then check, install, or roll back.</p>
+                        </div>
+                      </header>
+                      <label className="field">
+                        <span>Update channel</span>
+                        <div className="select-wrap">
+                          <select
+                            data-testid="update-channel"
+                            value={updateChannel}
+                            onChange={(event) =>
+                              setUpdateChannel(event.target.value as UpdateChannel)
+                            }
+                            disabled={controlsBusy}
+                          >
+                            <option value="stable">Stable</option>
+                            <option value="beta">Beta</option>
+                          </select>
+                          <Icon name="chevronDown" size={14} className="select-caret" />
+                        </div>
+                        <small>
+                          Stable ships normal releases; beta receives pre-releases. Save settings
+                          to apply the channel.
+                        </small>
+                      </label>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          data-testid="auto-update"
+                          checked={autoUpdate}
+                          onChange={(event) => setAutoUpdate(event.target.checked)}
+                        />
+                        <span>Auto-update when idle</span>
+                      </label>
+                      <div className="row wrap update-actions">
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          data-testid="update-check"
+                          onClick={() => void checkForUpdates()}
+                          disabled={updateBusy}
+                        >
+                          <Icon name="refresh" size={15} />
+                          Check for updates
+                        </button>
+                        <button
+                          type="button"
+                          className="button primary"
+                          data-testid="update-install"
+                          onClick={() => void installUpdate()}
+                          disabled={!canInstallUpdate || updateBusy}
+                        >
+                          <Icon name="download" size={15} />
+                          {installUpdateLabel}
+                        </button>
+                        {updateState?.requiresRestart ? (
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            data-testid="update-restart"
+                            onClick={() => void restartForUpdate()}
+                          >
+                            <Icon name="refresh" size={15} />
+                            Restart now
+                          </button>
+                        ) : null}
+                        {updateState?.canRollback ? (
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            data-testid="update-rollback"
+                            onClick={() => void rollbackUpdate()}
+                            disabled={updateBusy}
+                          >
+                            <Icon name="shield" size={15} />
+                            Roll back
+                          </button>
+                        ) : null}
+                      </div>
+                      <p className="field-note">
+                        Updates verify SHA-256, SHA-512, and the Ed25519 artifact signature before
+                        replacing an AppImage. Rollout is bucketed per install; updates never run
+                        during an active session.
+                      </p>
+                    </aside>
+                  </div>
+                </section>
+              </div>
+            )}
           </div>
-        </aside>
+        )}
       </main>
 
       {session.status === 'awaiting_approval' && session.plan && approvalStep && (
-        <div className="modal" role="dialog" aria-modal="true" aria-label="Approval required" data-testid="approval-modal">
-          <div className="modal-card">
-            <div className="eyebrow">Approval required</div>
-            <h2>{approvalStep.label}</h2>
-            <p className="muted">
-              Action: <strong>{approvalStep.kind}</strong> · Risk:{' '}
-              <strong>{approvalStep.risk ?? 'medium'}</strong> · Mode:{' '}
-              <strong>{modeLabel(session.mode)}</strong>
+        <div className="modal" role="presentation">
+          <div
+            ref={approvalModalRef}
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Approval required"
+            aria-describedby="approval-description"
+            data-testid="approval-modal"
+            tabIndex={-1}
+          >
+            <div className="modal-top">
+              <span className="modal-icon">
+                <Icon name="shield" size={22} />
+              </span>
+              <div>
+                <span className="section-label">Approval required</span>
+                <h2>{approvalStep.label}</h2>
+              </div>
+            </div>
+            <p className="modal-summary">
+              <span className="meta-chip">
+                Action: <strong>{approvalStep.kind}</strong>
+              </span>
+              <span className="meta-chip">
+                Risk: <strong>{approvalStep.risk ?? 'medium'}</strong>
+              </span>
+              <span className="meta-chip">
+                Mode: <strong>{modeLabel(session.mode)}</strong>
+              </span>
             </p>
             <div className="approval-target" data-testid="approval-target">
               {approvalStep.target ? (
@@ -2069,28 +2657,45 @@ export default function App() {
               ) : null}
             </div>
             {session.plan.warnings.length > 0 && (
-              <div className="warning">
+              <div className="modal-warnings">
                 {session.plan.warnings.map((warning) => (
-                  <div key={warning}>{warning}</div>
+                  <div className="warning-line" key={warning}>
+                    <Icon name="alert" size={15} />
+                    <span>{warning}</span>
+                  </div>
                 ))}
               </div>
             )}
-            <p>
+            <p className="modal-description" id="approval-description">
               Nothing runs until you approve. Lumen resolves the step again if needed, executes it,
               then verifies the result. This is a real input action in Drive mode.
             </p>
             <div className="modal-actions">
               <button
-                className="button"
+                type="button"
+                className="button button-quiet"
                 data-testid="stop-session-modal"
                 onClick={stopSession}
               >
+                <Icon name="stop" size={14} />
                 Stop
               </button>
-              <button className="button" data-testid="deny" onClick={denyPlan}>
+              <button
+                type="button"
+                className="button button-quiet"
+                data-testid="deny"
+                onClick={denyPlan}
+              >
+                <Icon name="x" size={15} />
                 Deny
               </button>
-              <button className="button primary" data-testid="approve" onClick={() => void approvePlan()}>
+              <button
+                type="button"
+                className="button primary"
+                data-testid="approve"
+                onClick={() => void approvePlan()}
+              >
+                <Icon name="check" size={16} />
                 Approve
               </button>
             </div>

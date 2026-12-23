@@ -183,8 +183,11 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
   });
 
   test('shows a clear error state when the live provider has no key', async () => {
+    await page.getByTestId('nav-settings').click();
     await page.getByTestId('gemini-key').fill('');
     await page.getByTestId('save-settings').click();
+    await expect(page.getByTestId('settings-save-status')).toContainText('Settings saved.');
+    await page.getByTestId('nav-session').click();
     await expect(page.getByTestId('action-log')).toContainText('Settings saved.');
 
     await page.getByTestId('provider-select').selectOption('gemini');
@@ -197,19 +200,20 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
   });
 
   test('shows clear errors when the OpenCode provider has no key', async () => {
-    await page.getByTestId('provider-select').selectOption('opencode');
+    await page.getByTestId('nav-settings').click();
     await expect(page.getByTestId('opencode-key')).toBeVisible();
     await page.getByTestId('opencode-key').fill('');
     await page.getByTestId('opencode-model').fill('qwen3.8-omni-flash');
     await page.getByTestId('save-settings').click();
-    await expect(page.getByTestId('action-log')).toContainText('Settings saved.');
-    await page.getByTestId('provider-select').selectOption('opencode');
+    await expect(page.getByTestId('settings-save-status')).toContainText('Settings saved.');
 
     await page.getByTestId('opencode-refresh-models').click();
     await expect(page.getByTestId('opencode-models-error')).toContainText(
       'OpenCode API key is required to refresh models.'
     );
 
+    await page.getByTestId('nav-session').click();
+    await page.getByTestId('provider-select').selectOption('opencode');
     await page.getByTestId('request-input').fill('Click OK');
     await page.getByTestId('plan-run').click();
     await expect(page.getByTestId('error')).toContainText('OpenCode API key is required');
@@ -222,6 +226,7 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
   test('adds, tests, selects, edits, and deletes a custom provider profile', async () => {
     const mock = await startMockProvider();
     try {
+      await page.getByTestId('nav-settings').click();
       await page.getByTestId('custom-provider-add').click();
       await page.getByTestId('custom-provider-name').fill('Local test planner');
       await page.getByTestId('custom-provider-base-url').fill('not a url');
@@ -254,10 +259,10 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
       await page.getByTestId('custom-provider-save').click();
       await expect(page.getByTestId('custom-provider-row')).toContainText('Local test planner');
       await page.getByTestId('custom-provider-row').getByTestId('custom-provider-use').click();
-      await expect(page.getByTestId('provider-select')).toHaveValue('custom');
+      await expect(page.getByTestId('custom-provider-row')).toContainText('in use');
       await page.getByTestId('save-settings').click();
-      await expect(page.getByTestId('action-log')).toContainText('Settings saved.');
-      await expect(page.getByTestId('provider-select')).toHaveValue('scripted');
+      await expect(page.getByTestId('settings-save-status')).toContainText('Settings saved.');
+      await page.getByTestId('nav-session').click();
       await page.getByTestId('provider-select').selectOption('custom');
 
       await page.getByTestId('request-input').fill('Click OK');
@@ -279,6 +284,7 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
       expect(planBody.messages[0].content).toContain('Fixture desktop');
       expect(planBody.messages[0].content).toContain('"label":"Scratch field"');
 
+      await page.getByTestId('nav-settings').click();
       const row = page
         .getByTestId('custom-provider-row')
         .filter({ hasText: 'Local test planner' });

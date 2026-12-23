@@ -17,6 +17,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - [x] Scripted provider retained for tests (`LUMEN_PROVIDER=scripted`): Show me, Type a note, Approval demo, Prompt-injection demo.
 - [x] Special Scratch field target: focus Lumen, type with `xdotool`, verify the DOM value.
 - [x] Clear session, approval, and error states; action log with target source and verification evidence.
+- [x] Redesigned UI/UX: focused Session sidebar, readable plan and transcript workspace, dedicated Settings area for providers and updates, icons, keyboard-accessible tabs, responsive layout, and improved visual hierarchy, typography, form, loading, empty, error, approval, and update states.
 - [x] Stop button, Esc-twice stop (window focused), global shortcut path.
 - [x] Playwright Electron e2e under Xvfb: fixture run and real X11 run (OCR targeting of a Tk target window + `xdotool` clicks/typing + approval + scratch DOM verification).
 - [x] GitHub Actions Linux x64 AppImage and `.deb` artifacts with checksums.
@@ -47,7 +48,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 1. Install runtime tools: `sudo apt install xdotool tesseract-ocr at-spi2-core`.
 2. Download the AppImage and `.deb` from the workflow run (or run from source).
 3. Install/run on an X11 or XWayland session. Confirm the window opens and the topbar says **X11 / XWayland**.
-4. Save a Gemini or OpenCode API key in Settings (or set `GEMINI_API_KEY` / `OPENCODE_API_KEY`), choose **Drive**, and click **Start capture**. Confirm a live screen preview appears and updates.
+4. Open **Settings** in the top navigation and save a Gemini or OpenCode API key (or set `GEMINI_API_KEY` / `OPENCODE_API_KEY`), return to **Session**, choose **Drive**, and click **Start capture**. Confirm a live screen preview appears and updates.
 5. Ask `Click OK` against a visible button in another app and click **Plan & run**. Confirm Lumen shows the observation, plan, resolved target/source, executes the click, and reports verification.
 6. Ask `Click Send` against a visible Send button. Confirm the approval modal appears, shows the resolved target, and only clicks after **Approve**.
 7. Ask `Type "hello" into the scratch field`. Confirm the scratch field receives the typed text and the log reports the DOM verification.
@@ -55,9 +56,10 @@ Use a test account and a non-production machine. Keep password managers closed.
 9. Press **Stop session**, then start another run and press **Esc** twice quickly. Confirm the session stops.
 10. Save settings, restart the app, and confirm provider/mode/driver settings reload.
 11. Switch the Provider to **Scripted test mode** and run the four scripted demos and the driver smoke test offline. Confirm no API key is needed.
-12. With no key configured, click **Plan & run** in Gemini or OpenCode mode and confirm the clear error state mentions the missing key; in OpenCode mode confirm **Refresh OpenCode models** shows the missing-key error inline.
-13. In **Custom AI providers** in Settings, add a profile with a name, base URL, API key, model, request format, and optional headers; click **Test connection** and confirm the inline success or failure. Select **Use**, save settings, run a task, then edit and delete the profile and confirm the list updates. Confirm profiles and keys remain local and never appear in the action log.
-14. Open **Updates**, choose stable or beta in Settings and save, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
+12. With no key configured, click **Plan & run** in Gemini or OpenCode mode and confirm the clear error state mentions the missing key; in OpenCode mode confirm **Refresh models** in Settings shows the missing-key error inline.
+13. In **Settings → Providers → Custom AI providers**, add a profile with a name, base URL, API key, model, request format, and optional headers; click **Test connection** and confirm the inline success or failure. Select **Use**, save settings, run a task, then edit and delete the profile and confirm the list updates. Confirm profiles and keys remain local and never appear in the action log.
+14. Open **Settings → Updates**, choose stable or beta and save settings, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
+15. Resize the window and navigate between **Session** and **Settings** with the keyboard: confirm tabs, controls, empty/loading/error/approval states, and focus outlines remain usable at narrow widths.
 
 ## Known limitations to carry into Plan 2
 

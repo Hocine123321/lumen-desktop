@@ -189,6 +189,8 @@ test.describe.serial('Lumen signed updates', () => {
 
   test('checks a signed manifest, pauses during a session, installs, and rolls back', async () => {
     test.setTimeout(90_000);
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('settings-tab-updates').click();
     await expect(page.getByTestId('update-status')).toContainText('Idle');
     await page.getByTestId('update-check').click();
     await expect(page.getByTestId('update-status')).toContainText('Update available', {
@@ -198,9 +200,11 @@ test.describe.serial('Lumen signed updates', () => {
     await expect(page.getByTestId('update-status')).toContainText('rollout 100%');
     expect(readFileSync(targetPath)).toEqual(originalBytes);
 
+    await page.getByTestId('nav-session').click();
     await page.getByTestId('show-me').click();
     await expect(page.getByTestId('status')).toHaveText('executing…', { timeout: 10_000 });
     await page.waitForTimeout(250);
+    await page.getByTestId('nav-settings').click();
     await page.getByTestId('update-install').click();
     await expect(page.getByTestId('update-message')).toContainText(
       'Update paused while a session is active',
