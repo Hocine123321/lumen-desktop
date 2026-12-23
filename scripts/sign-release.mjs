@@ -53,6 +53,10 @@ function inferArch(name) {
   return 'x64';
 }
 
+function compareText(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function manifestSigningPayload(manifest) {
   return JSON.stringify({
     schemaVersion: manifest.schemaVersion,
@@ -195,7 +199,7 @@ async function buildFromDirectory(args, key) {
       signature: record.signature
     });
   }
-  artifacts.sort((left, right) => left.name.localeCompare(right.name));
+  artifacts.sort((left, right) => compareText(left.name, right.name));
   const base = {
     schemaVersion: 1,
     channel,
@@ -239,7 +243,7 @@ async function signReleaseDirectory(args, key) {
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
     .filter((name) => /^Lumen-.*\.AppImage$/.test(name) || /^lumen_.*\.deb$/.test(name))
-    .sort((left, right) => left.localeCompare(right));
+    .sort(compareText);
   if (names.length === 0) fail(`no Lumen AppImage or deb artifacts found in ${dir}`);
 
   await mkdir(outDir, { recursive: true });
@@ -272,11 +276,11 @@ async function signReleaseDirectory(args, key) {
       signatureFile: `${name}.sig`
     });
   }
-  artifacts.sort((left, right) => left.name.localeCompare(right.name));
+  artifacts.sort((left, right) => compareText(left.name, right.name));
 
   const checksumLines = provenanceArtifacts
     .slice()
-    .sort((left, right) => left.name.localeCompare(right.name))
+    .sort((left, right) => compareText(left.name, right.name))
     .map((artifact) => `${artifact.sha256}  ${artifact.name}`);
   const checksumBytes = Buffer.from(`${checksumLines.join('\n')}\n`, 'utf8');
   await writeFile(path.join(outDir, 'SHA256SUMS.txt'), checksumBytes);
