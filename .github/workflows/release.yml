@@ -8,9 +8,12 @@ on:
     paths:
       - 'package.json'
       - '.github/workflows/release.yml'
+      - 'scripts/sign-release.mjs'
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: lumen-release-${{ github.ref }}
@@ -18,7 +21,7 @@ concurrency:
 
 jobs:
   release:
-    name: Build and publish Linux installers
+    name: Build and publish signed Linux release
     if: github.repository == 'Hocine123321/lumen-desktop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -38,7 +41,12 @@ jobs:
           else
             tag="v$(node -p "require('./package.json').version")"
           fi
+          version="$(node -p "require('./package.json').version")"
+          channel="stable"
+          case "$tag" in *-*) channel="beta" ;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
           node scripts/check-release-version.mjs "$tag"
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
@@ -48,32 +56,100 @@ jobs:
           pnpm test
       - name: Build Linux installers
         run: pnpm dist:linux
-      - name: Write checksums
-        run: |
-          cd release
-          sha256sum Lumen-*.AppImage lumen_*.deb > SHA256SUMS.txt
-          ls -lh
-      - name: Create draft release, upload assets, and publish
+      - name: Sign artifacts, checksums, and provenance
         env:
-          GH_TOKEN: ${{ github.token }}
+          LUMEN_SIGNING_PRIVATE_KEY: ${{ secrets.LUMEN_SIGNING_PRIVATE_KEY }}
         run: |
-          tag="${{ steps.release_tag.outputs.tag }}"
-          assets=(
+          node scripts/sign-release.mjs \
+            --dir release --out release \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "${{ steps.release_tag.outputs.tag }}" \
+            --version "${{ steps.release_tag.outputs.version }}" \
+            --channel "${{ steps.release_tag.outputs.channel }}" \
+            --rollout 100 \
+            --commit "$GITHUB_SHA" \
+            --workflow "$GITHUB_WORKFLOW_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT"
+          ls -lh release
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
             release/Lumen-*.AppImage
             release/lumen_*.deb
             release/SHA256SUMS.txt
-          )
+            release/provenance.json
+      - name: Create draft release, upload signed assets, and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release_tag.outputs.tag }}
+          RELEASE_CHANNEL: ${{ steps.release_tag.outputs.channel }}
+        run: |
+          tag="$RELEASE_TAG"
+          channel="$RELEASE_CHANNEL"
+          for required in release/Lumen-*.AppImage release/lumen_*.deb release/SHA256SUMS.txt release/provenance.json "release/${channel}.json"; do
+            if ! compgen -G "$required" >/dev/null; then
+              echo "Missing required release asset: $required" >&2
+              exit 1
+            fi
+          done
+          assets=()
+          for file in \
+            release/Lumen-*.AppImage \
+            release/Lumen-*.AppImage.sig \
+            release/lumen_*.deb \
+            release/lumen_*.deb.sig \
+            release/SHA256SUMS.txt \
+            release/SHA256SUMS.txt.sig \
+            release/provenance.json \
+            release/provenance.json.sig \
+            release/lumen-release-public.pem \
+            "release/${channel}.json"; do
+            if [ -f "$file" ]; then assets+=("$file"); fi
+          done
           if [ -f release/latest-linux.yml ]; then
             assets+=(release/latest-linux.yml)
           fi
+          prerelease_flag=()
+          if [ "$channel" = "beta" ]; then prerelease_flag=(--prerelease); fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag already exists; uploading assets with clobber."
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-              --title "Lumen $tag" --generate-notes
+              --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-              --title "Lumen $tag" --generate-notes
+              --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
           fi
           gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          if [ "$channel" = "beta" ]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+      - name: Publish channel feed to main
+        env:
+          CHANNEL: ${{ steps.release_tag.outputs.channel }}
+          VERSION: ${{ steps.release_tag.outputs.version }}
+        run: |
+          cp "release/${CHANNEL}.json" "/tmp/lumen-${CHANNEL}.json"
+          git config user.name "lumen-release-bot"
+          git config user.email "lumen-release-bot@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          mkdir -p updates
+          cp "/tmp/lumen-${CHANNEL}.json" "updates/${CHANNEL}.json"
+          if git diff --quiet -- "updates/${CHANNEL}.json"; then
+            echo "Channel feed unchanged for ${CHANNEL}."
+            exit 0
+          fi
+          git add "updates/${CHANNEL}.json"
+          git commit -m "Publish ${CHANNEL} channel ${VERSION}"
+          for attempt in 1 2 3; do
+            git pull --rebase origin main || exit 1
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 3
+          done
+          echo "Failed to push the ${CHANNEL} channel feed." >&2
+          exit 1

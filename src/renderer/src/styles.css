@@ -593,6 +593,28 @@ kbd {
   margin-top: 16px;
 }
 
+.update-card {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(10, 14, 22, 0.6);
+  font-size: 11px;
+}
+
+.update-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  color: #dbe5f5;
+  font-size: 12px;
+}
+
+.update-actions {
+  margin: 10px 0 8px;
+}
+
 .observation-card {
   margin-top: 12px;
   padding: 11px 12px;

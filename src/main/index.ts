@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { CaptureService } from './capture';
 import { OverlayController } from './overlay';
@@ -16,9 +17,11 @@ import {
 } from '../shared/schemas';
 import type { DesktopObservation, Settings } from '../shared/types';
 import { requestGeminiPlan } from '../shared/geminiProvider';
+import { DEFAULT_UPDATE_FEED_BASE } from '../shared/updates';
 import { ActionExecutor } from './actions';
 import { closeAccessibility } from './accessibility';
 import { observeDesktop, invalidateObservationCache, scratchResolvedTarget } from './observe';
+import { UpdateManager } from './updateManager';
 
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform', 'x11');
@@ -28,11 +31,20 @@ if (process.env.LUMEN_E2E === '1') {
   app.disableHardwareAcceleration();
 }
 app.setName('Lumen');
+if (process.env.LUMEN_USER_DATA_DIR) {
+  try {
+    app.setPath('userData', path.resolve(process.env.LUMEN_USER_DATA_DIR));
+  } catch {
+    // Keep the default userData path if the override is invalid.
+  }
+}
 
 let mainWindow: BrowserWindow | null = null;
 let overlay: OverlayController | null = null;
 let capture: CaptureService | null = null;
 let settingsStore: SettingsStore | null = null;
+let updateManager: UpdateManager | null = null;
+let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
 
 const xdotoolDriver = new XdotoolDriver();
@@ -100,6 +112,25 @@ const actionExecutor = new ActionExecutor({
   scratchTarget: scratchTargetForApp
 });
 
+function updateTargetPath(): string | null {
+  const explicit = process.env.LUMEN_UPDATE_TARGET?.trim();
+  if (explicit) return path.resolve(explicit);
+  const appImage = process.env.APPIMAGE?.trim();
+  return appImage ? path.resolve(appImage) : null;
+}
+
+function relaunchForUpdate(executablePath: string): void {
+  if (process.env.LUMEN_UPDATE_NO_RELAUNCH === '1') return;
+  try {
+    const child = spawn(executablePath, [], { detached: true, stdio: 'ignore' });
+    child.on('error', () => undefined);
+    child.unref();
+  } catch {
+    // Fall through to quit so the next manual launch can pick up the update.
+  }
+  setTimeout(() => app.quit(), 150);
+}
+
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1180,
@@ -118,6 +149,21 @@ function createMainWindow(): BrowserWindow {
   });
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('did-finish-load', () => {
+    if (mainWindow === win) updateManager?.markWindowLoaded();
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    if (mainWindow === win && isMainFrame !== false) {
+      updateManager?.markWindowLoadFailed(
+        `main window failed to load (${errorDescription || errorCode})`
+      );
+    }
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (mainWindow === win) {
+      updateManager?.markWindowLoadFailed(`renderer process gone (${details.reason})`);
+    }
+  });
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
     capture?.stop();
@@ -152,6 +198,20 @@ function registerIpc(): void {
   ipcMain.handle('settings:save', async (_event, input: unknown) => {
     const parsed = settingsSchema.parse(input) as Settings;
     currentSettings = applyEnvOverrides((await settingsStore?.save(parsed)) ?? parsed);
+    updateManager?.setPreferences({
+      channel: currentSettings.updateChannel,
+      autoUpdate: currentSettings.autoUpdate
+    });
+    if (currentSettings.autoUpdate && process.env.LUMEN_UPDATE_DISABLED !== '1') {
+      const state = updateManager?.getState();
+      if (state && ['idle', 'up-to-date', 'error'].includes(state.phase)) {
+        if (autoUpdateTimer) clearTimeout(autoUpdateTimer);
+        autoUpdateTimer = setTimeout(() => {
+          autoUpdateTimer = null;
+          void updateManager?.runAutoUpdate().catch(() => undefined);
+        }, 700);
+      }
+    }
     return currentSettings;
   });
 
@@ -207,12 +267,66 @@ function registerIpc(): void {
     const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
     return requestGeminiPlan({ apiKey, prompt, observation });
   });
+
+  ipcMain.handle('update:status', async () => {
+    if (!updateManager) throw new Error('Update manager is not ready.');
+    return updateManager.getState();
+  });
+
+  ipcMain.handle('update:check', async () => {
+    if (!updateManager) throw new Error('Update manager is not ready.');
+    return updateManager.checkForUpdates();
+  });
+
+  ipcMain.handle('update:install', async () => {
+    if (!updateManager) throw new Error('Update manager is not ready.');
+    return updateManager.installAvailable(false);
+  });
+
+  ipcMain.handle('update:restart', async () => {
+    if (!updateManager) return { ok: false, detail: 'Update manager is not ready.' };
+    return updateManager.restartApp();
+  });
+
+  ipcMain.handle('update:rollback', async () => {
+    if (!updateManager) throw new Error('Update manager is not ready.');
+    return updateManager.manualRollback();
+  });
+
+  ipcMain.handle('session:activity', async (_event, input: unknown) => {
+    updateManager?.setSessionActive(input === true);
+  });
+
+  ipcMain.on('renderer:ready', () => {
+    updateManager?.markRendererReady();
+  });
 }
 
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   settingsStore = new SettingsStore();
   currentSettings = applyEnvOverrides(await settingsStore.load());
+  updateManager = new UpdateManager({
+    currentVersion: app.getVersion(),
+    userDataDir: app.getPath('userData'),
+    feedBaseUrl: process.env.LUMEN_UPDATE_FEED_BASE?.trim() || DEFAULT_UPDATE_FEED_BASE,
+    targetPath: updateTargetPath(),
+    arch: process.arch,
+    fetchImpl: fetch,
+    relaunch: relaunchForUpdate,
+    pinnedPublicKeyPem: process.env.LUMEN_UPDATE_PINNED_PUBLIC_KEY,
+    channel: currentSettings.updateChannel,
+    autoUpdate: currentSettings.autoUpdate,
+    onState: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:state', state);
+      }
+    }
+  });
+  const updateInit = await updateManager.initialize();
+  if (updateInit.relaunching && process.env.LUMEN_UPDATE_NO_RELAUNCH !== '1') {
+    return;
+  }
   mainWindow = createMainWindow();
   capture = new CaptureService((frame) => {
     mainWindow?.webContents.send('capture:frame', frame);
@@ -221,6 +335,14 @@ void app.whenReady().then(async () => {
   registerIpc();
 
   registerShortcuts(sendSessionCommand);
+
+  if (process.env.LUMEN_UPDATE_DISABLED !== '1' && currentSettings.autoUpdate) {
+    const delayMs = Math.max(200, Number(process.env.LUMEN_UPDATE_AUTO_DELAY_MS ?? 2500) || 2500);
+    autoUpdateTimer = setTimeout(() => {
+      autoUpdateTimer = null;
+      void updateManager?.runAutoUpdate().catch(() => undefined);
+    }, delayMs);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
@@ -232,6 +354,11 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  if (autoUpdateTimer) {
+    clearTimeout(autoUpdateTimer);
+    autoUpdateTimer = null;
+  }
+  updateManager?.dispose();
   capture?.stop();
   overlay?.dispose();
   unregisterShortcuts();

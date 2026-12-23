@@ -25,6 +25,10 @@ import {
   sourceLabel,
   truncate
 } from '../../shared/targets';
+import {
+  phaseLabel,
+  updateChannelLabel
+} from '../../shared/updates';
 import type {
   ActionResult,
   CaptureFrame,
@@ -37,7 +41,9 @@ import type {
   Rect,
   ResolvedTarget,
   SessionMode,
-  Settings
+  Settings,
+  UpdateChannel,
+  UpdateState
 } from '../../shared/types';
 
 const SCENARIO_REQUESTS: Record<ScenarioId, string> = {
@@ -111,6 +117,9 @@ export default function App() {
   const [overlayEnabled, setOverlayEnabled] = useState(true);
   const [budgetMinutes, setBudgetMinutes] = useState(20);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>('stable');
+  const [autoUpdate, setAutoUpdate] = useState(true);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
 
   const [captureFrame, setCaptureFrame] = useState<CaptureFrame | null>(null);
   const [captureOn, setCaptureOn] = useState(false);
@@ -570,7 +579,9 @@ export default function App() {
       driver: driverSetting,
       overlayEnabled,
       budgetMinutes,
-      geminiApiKey: apiKey
+      geminiApiKey: apiKey,
+      updateChannel,
+      autoUpdate
     };
     try {
       const saved = await window.lumen.saveSettings(next);
@@ -579,6 +590,8 @@ export default function App() {
       setApiKey(saved.geminiApiKey);
       setOverlayEnabled(saved.overlayEnabled);
       setBudgetMinutes(saved.budgetMinutes);
+      setUpdateChannel(saved.updateChannel);
+      setAutoUpdate(saved.autoUpdate);
       setSettingsLoaded(true);
       addLog(
         'info',
@@ -601,6 +614,52 @@ export default function App() {
     addLog('info', 'Voice placeholder: inserted a demo transcript.');
   };
 
+  const checkForUpdates = async (): Promise<void> => {
+    try {
+      const state = await window.lumen.updateCheck();
+      setUpdateState(state);
+      addLog(
+        state.phase === 'error' ? 'error' : 'info',
+        `Update check: ${state.message ?? phaseLabel(state.phase)}`
+      );
+    } catch (error) {
+      addLog('error', `Update check failed: ${errorMessage(error)}`);
+    }
+  };
+
+  const installUpdate = async (): Promise<void> => {
+    try {
+      const state = await window.lumen.updateInstall();
+      setUpdateState(state);
+      if (state.message) {
+        addLog(state.phase === 'error' ? 'error' : 'info', state.message);
+      }
+    } catch (error) {
+      addLog('error', `Update install failed: ${errorMessage(error)}`);
+    }
+  };
+
+  const restartForUpdate = async (): Promise<void> => {
+    try {
+      const result = await window.lumen.updateRestart();
+      addLog(result.ok ? 'info' : 'warn', result.detail);
+    } catch (error) {
+      addLog('error', `Update restart failed: ${errorMessage(error)}`);
+    }
+  };
+
+  const rollbackUpdate = async (): Promise<void> => {
+    try {
+      const state = await window.lumen.updateRollback();
+      setUpdateState(state);
+      if (state.message) {
+        addLog(state.phase === 'error' ? 'error' : 'warn', state.message);
+      }
+    } catch (error) {
+      addLog('error', `Update rollback failed: ${errorMessage(error)}`);
+    }
+  };
+
   stopSessionRef.current = stopSession;
   toggleSessionRef.current = toggleSession;
 
@@ -615,6 +674,8 @@ export default function App() {
         setApiKey(stored.geminiApiKey);
         setOverlayEnabled(stored.overlayEnabled);
         setBudgetMinutes(stored.budgetMinutes);
+        setUpdateChannel(stored.updateChannel);
+        setAutoUpdate(stored.autoUpdate);
         setSettingsLoaded(true);
         dispatch({ type: 'SET_MODE', mode: stored.mode });
         addLog('info', `Settings loaded. Provider: ${stored.provider}; mode: ${stored.mode}.`);
@@ -625,6 +686,14 @@ export default function App() {
         addLog('error', `Could not load settings: ${errorMessage(error)}`);
       });
 
+    void window.lumen
+      .updateStatus()
+      .then((state) => {
+        if (alive) setUpdateState(state);
+      })
+      .catch(() => undefined);
+    window.lumen.rendererReady();
+    const offUpdate = window.lumen.onUpdateState((state) => setUpdateState(state));
     const offCapture = window.lumen.onCaptureFrame((frame) => {
       setCaptureFrame(frame);
       setCaptureOn(true);
@@ -639,6 +708,7 @@ export default function App() {
 
     return () => {
       alive = false;
+      offUpdate();
       offCapture();
       offFocus();
       offCommand();
@@ -662,6 +732,14 @@ export default function App() {
     const timer = window.setInterval(() => setElapsed((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
   }, [running, session.status]);
+
+  const sessionActive =
+    running ||
+    ['listening', 'planning', 'awaiting_approval', 'executing', 'verifying'].includes(session.status);
+
+  useEffect(() => {
+    void window.lumen.sessionActivity(sessionActive).catch(() => undefined);
+  }, [sessionActive]);
 
   const approvalStep = session.plan?.steps.find((step) => requiresApproval(step)) ?? null;
 
@@ -732,6 +810,24 @@ export default function App() {
       )
     : null;
   const scriptedMode = provider === 'scripted';
+  const updateBusy = Boolean(
+    updateState &&
+      ['checking', 'downloading', 'verifying', 'restarting'].includes(updateState.phase)
+  );
+  const canInstallUpdate = Boolean(
+    updateState && ['available', 'blocked'].includes(updateState.phase)
+  );
+  const installUpdateLabel = updateState?.availableVersion
+    ? `Install ${updateState.availableVersion}`
+    : 'Install update';
+  const updateLastUpdate = updateState?.lastUpdate ?? null;
+  const updateLastRollback = updateState?.lastRollback ?? null;
+  const updateAvailableVersion = updateState?.availableVersion;
+  const updateArtifactName = updateState?.artifactName;
+  const updateArtifactPath = updateState?.artifactPath;
+  const updateReleaseTag = updateState?.releaseTag;
+  const updateRolloutPercent = updateState?.rolloutPercent;
+  const updateRolloutBucket = updateState?.rolloutBucket;
 
   return (
     <div className="app">
@@ -1199,9 +1295,129 @@ export default function App() {
           <div className="divider" />
 
           <div className="panel-heading">
+            <span>Updates</span>
+            <span className="eyebrow">
+              {updateState ? updateChannelLabel(updateState.channel) : updateChannelLabel(updateChannel)}
+            </span>
+          </div>
+          <div className="update-card" data-testid="update-status">
+            <div className="update-head">
+              <strong>{updateState ? phaseLabel(updateState.phase) : 'Idle'}</strong>
+              <span className="muted">v{updateState?.currentVersion ?? '—'}</span>
+            </div>
+            <div className="muted" data-testid="update-message">
+              {updateState?.message ??
+                'Signed stable/beta updates are checked when idle and pause during an active session.'}
+            </div>
+            {updateAvailableVersion ? (
+              <div className="meta-line">
+                Feed: {updateAvailableVersion}
+                {updateReleaseTag ? ` · ${updateReleaseTag}` : ''}
+                {typeof updateRolloutPercent === 'number'
+                  ? ` · rollout ${updateRolloutPercent}% (bucket ${updateRolloutBucket ?? 0}%)`
+                  : ''}
+              </div>
+            ) : null}
+            {updateArtifactName ? (
+              <div className="meta-line">
+                Artifact: {updateArtifactName}
+                {updateArtifactPath ? ` · ${updateArtifactPath}` : ''}
+              </div>
+            ) : null}
+            {updateLastUpdate ? (
+              <div className="meta-line">
+                Last update: {updateLastUpdate.version}
+                {updateLastUpdate.healthyAt ? ' · health check passed' : ' · awaiting post-update health check'}
+              </div>
+            ) : null}
+            {updateLastRollback ? (
+              <div className="meta-line">
+                Last rollback:{' '}
+                {`${updateLastRollback.from} → ${updateLastRollback.to} (${updateLastRollback.reason})`}
+              </div>
+            ) : null}
+            {sessionActive && canInstallUpdate ? (
+              <div className="step-target">Update paused while a session is active.</div>
+            ) : null}
+            {updateState && updateState.installSupported === false ? (
+              <div className="step-target">
+                Non-AppImage build: the verified .deb is saved for your package manager.
+              </div>
+            ) : null}
+          </div>
+          <div className="row wrap update-actions">
+            <button
+              className="button"
+              data-testid="update-check"
+              onClick={() => void checkForUpdates()}
+              disabled={updateBusy}
+            >
+              Check for updates
+            </button>
+            <button
+              className="button primary"
+              data-testid="update-install"
+              onClick={() => void installUpdate()}
+              disabled={!canInstallUpdate || updateBusy}
+            >
+              {installUpdateLabel}
+            </button>
+            {updateState?.requiresRestart ? (
+              <button
+                className="button"
+                data-testid="update-restart"
+                onClick={() => void restartForUpdate()}
+              >
+                Restart now
+              </button>
+            ) : null}
+            {updateState?.canRollback ? (
+              <button
+                className="button"
+                data-testid="update-rollback"
+                onClick={() => void rollbackUpdate()}
+                disabled={updateBusy}
+              >
+                Roll back
+              </button>
+            ) : null}
+          </div>
+          <small className="muted">
+            Updates verify SHA-256, SHA-512, and the Ed25519 artifact signature before replacing an
+            AppImage. Rollout is bucketed per install; updates never run during an active session.
+          </small>
+
+          <div className="divider" />
+
+          <div className="panel-heading">
             <span>Settings</span>
             <span className="eyebrow">{settingsLoaded ? 'loaded' : 'loading'}</span>
           </div>
+          <label className="field">
+            <span>Update channel</span>
+            <select
+              data-testid="update-channel"
+              value={updateChannel}
+              onChange={(event) => setUpdateChannel(event.target.value as UpdateChannel)}
+              disabled={controlsBusy}
+            >
+              <option value="stable">Stable</option>
+              <option value="beta">Beta</option>
+            </select>
+            <small>
+              Stable ships normal releases; beta receives pre-releases. Save settings to apply the
+              channel.
+            </small>
+          </label>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              data-testid="auto-update"
+              checked={autoUpdate}
+              onChange={(event) => setAutoUpdate(event.target.checked)}
+            />
+            <span>Auto-update when idle</span>
+          </label>
           <label className="field">
             <span>Gemini API key</span>
             <input

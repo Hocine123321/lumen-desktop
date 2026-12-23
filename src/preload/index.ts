@@ -10,7 +10,8 @@ import type {
   PlanStep,
   ResolvedTarget,
   SemanticTarget,
-  Settings
+  Settings,
+  UpdateState
 } from '../shared/types';
 
 const api: LumenApi = {
@@ -34,6 +35,22 @@ const api: LumenApi = {
   driverSmoke: () => ipcRenderer.invoke('driver:smoke') as Promise<DriverResult>,
   planWithGemini: (prompt: string, observation: DesktopObservation) =>
     ipcRenderer.invoke('provider:gemini', { prompt, observation }) as Promise<Plan>,
+  updateStatus: () => ipcRenderer.invoke('update:status') as Promise<UpdateState>,
+  updateCheck: () => ipcRenderer.invoke('update:check') as Promise<UpdateState>,
+  updateInstall: () => ipcRenderer.invoke('update:install') as Promise<UpdateState>,
+  updateRestart: () =>
+    ipcRenderer.invoke('update:restart') as Promise<{ ok: boolean; detail: string }>,
+  updateRollback: () => ipcRenderer.invoke('update:rollback') as Promise<UpdateState>,
+  sessionActivity: (active: boolean) =>
+    ipcRenderer.invoke('session:activity', active) as Promise<void>,
+  rendererReady: () => {
+    ipcRenderer.send('renderer:ready');
+  },
+  onUpdateState: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: UpdateState) => callback(state);
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
+  },
   onSessionCommand: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, command: 'toggle' | 'stop') =>
       callback(command);

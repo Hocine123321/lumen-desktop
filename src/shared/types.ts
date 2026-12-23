@@ -121,6 +121,93 @@ export interface CaptureFrame {
   mode: 'screen' | 'fixture';
 }
 
+export type UpdateChannel = 'stable' | 'beta';
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'blocked'
+  | 'downloaded'
+  | 'restart-required'
+  | 'restarting'
+  | 'health-check'
+  | 'healthy'
+  | 'rolled-back'
+  | 'error';
+
+export interface UpdateArtifact {
+  name: string;
+  kind: 'appimage' | 'deb';
+  arch: string;
+  url: string;
+  size: number;
+  sha256: string;
+  sha512: string;
+  signature: string;
+}
+
+export interface UpdateManifestSignature {
+  algorithm: 'ed25519';
+  keyId: string;
+  publicKeyPem: string;
+  signature: string;
+}
+
+export interface UpdateManifest {
+  schemaVersion: 1;
+  channel: UpdateChannel;
+  version: string;
+  tag: string;
+  publishedAt: string;
+  rolloutPercent: number;
+  rollback: boolean;
+  notes: string;
+  artifactPublicKeyPem: string;
+  artifactKeyId: string;
+  artifacts: UpdateArtifact[];
+  manifestSignature: UpdateManifestSignature;
+}
+
+export interface UpdateState {
+  phase: UpdatePhase;
+  currentVersion: string;
+  channel: UpdateChannel;
+  availableVersion?: string;
+  releaseTag?: string;
+  message?: string;
+  artifactName?: string;
+  artifactPath?: string;
+  installSupported?: boolean;
+  requiresRestart?: boolean;
+  blockedBySession?: boolean;
+  canRollback?: boolean;
+  rolloutBucket?: number;
+  rolloutPercent?: number;
+  lastCheckedAt?: string;
+  lastUpdate?: {
+    version: string;
+    previousVersion?: string;
+    installedAt: string;
+    healthyAt?: string;
+  };
+  lastRollback?: {
+    from: string;
+    to: string;
+    at: string;
+    reason: string;
+  };
+  pendingHealthCheck?: boolean;
+}
+
+export interface UpdatePreferences {
+  channel: UpdateChannel;
+  autoUpdate: boolean;
+}
+
 export interface Settings {
   provider: ProviderId;
   mode: SessionMode;
@@ -128,6 +215,8 @@ export interface Settings {
   overlayEnabled: boolean;
   budgetMinutes: number;
   geminiApiKey: string;
+  updateChannel: UpdateChannel;
+  autoUpdate: boolean;
 }
 
 export interface OverlayState {
@@ -198,6 +287,14 @@ export interface LumenApi {
   executeAction(step: PlanStep): Promise<ActionResult>;
   driverSmoke(): Promise<DriverResult>;
   planWithGemini(prompt: string, observation: DesktopObservation): Promise<Plan>;
+  updateStatus(): Promise<UpdateState>;
+  updateCheck(): Promise<UpdateState>;
+  updateInstall(): Promise<UpdateState>;
+  updateRestart(): Promise<{ ok: boolean; detail: string }>;
+  updateRollback(): Promise<UpdateState>;
+  sessionActivity(active: boolean): Promise<void>;
+  rendererReady(): void;
+  onUpdateState(callback: (state: UpdateState) => void): () => void;
   onSessionCommand(callback: (command: 'toggle' | 'stop') => void): () => void;
   onFocusScratch(callback: () => void): () => void;
 }

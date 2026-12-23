@@ -93,7 +93,9 @@ export const settingsSchema = z.object({
   driver: z.enum(['auto', 'xdotool', 'fixture']),
   overlayEnabled: z.boolean(),
   budgetMinutes: z.number().min(1).max(480),
-  geminiApiKey: z.string().max(500)
+  geminiApiKey: z.string().max(500),
+  updateChannel: z.enum(['stable', 'beta']).optional().default('stable'),
+  autoUpdate: z.boolean().optional().default(true)
 });
 
 export const driverActionSchema = z.discriminatedUnion('type', [

@@ -32,9 +32,12 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 
 `.github/workflows/release.yml` must upload:
 
-- `Lumen-x86_64.AppImage`
-- `lumen_amd64.deb`
-- `SHA256SUMS.txt`
+- `Lumen-x86_64.AppImage` and `Lumen-x86_64.AppImage.sig`
+- `lumen_amd64.deb` and `lumen_amd64.deb.sig`
+- `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`
+- `provenance.json`, `provenance.json.sig`, and `lumen-release-public.pem`
+- `stable.json` or `beta.json`
+- A GitHub build-provenance attestation
 
 ## Manual proof on Linux X11/XWayland
 
@@ -52,6 +55,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 10. Save settings, restart the app, and confirm provider/mode/driver settings reload.
 11. Switch the Provider to **Scripted test mode** and run the four scripted demos and the driver smoke test offline. Confirm no API key is needed.
 12. With no key configured, click **Plan & run** in Gemini mode and confirm the clear error state mentions the missing Gemini key.
+13. Open **Updates**, choose stable or beta in Settings and save, click **Check for updates**, and confirm the signed manifest and rollout state are shown. During a running session confirm an install is paused, then install after the session ends, restart, and confirm the post-update health check passes and manual rollback restores the previous AppImage.
 
 ## Known limitations to carry into Plan 2
 
@@ -61,7 +65,7 @@ Use a test account and a non-production machine. Keep password managers closed.
 - Verification is bounded (screen diff, OCR, window title); invisible changes may report unverified.
 - Approval is a plan-level gate before execution; no per-step re-approval yet.
 - No real voice/microphone/STT/TTS; push-to-talk only inserts a demo transcript.
-- Unsigned installers, no auto-update, no enterprise SSO/DLP/audit export.
+- AppImage updates are signed, staged, health-checked, and reversible; deb builds only download and verify the package for the system package manager. Auto-update is AppImage-only, and persistent signing requires the `LUMEN_SIGNING_PRIVATE_KEY` secret. No enterprise SSO/DLP/audit export.
 - API key is stored in local `settings.json` (documented limitation), not OS keychain yet.
 
 ## Handoff inputs for Plan 2 (polished rewrite)

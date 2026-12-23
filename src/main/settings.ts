@@ -11,7 +11,9 @@ export function defaultSettings(): Settings {
     driver: 'auto',
     overlayEnabled: true,
     budgetMinutes: 20,
-    geminiApiKey: ''
+    geminiApiKey: '',
+    updateChannel: 'stable',
+    autoUpdate: true
   };
 }
 

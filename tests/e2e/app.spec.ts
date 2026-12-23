@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 
 let app: ElectronApplication;
@@ -14,6 +17,8 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
         LUMEN_DRIVER: 'fixture',
         LUMEN_PROVIDER: 'scripted',
         LUMEN_DISABLE_GLOBAL_SHORTCUTS: '1',
+        LUMEN_UPDATE_DISABLED: '1',
+        LUMEN_USER_DATA_DIR: mkdtempSync(path.join(tmpdir(), 'lumen-e2e-')),
         GEMINI_API_KEY: ''
       }
     });

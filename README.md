@@ -17,7 +17,9 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - **Scripted test mode:** keep deterministic plans for tests and offline demos (`LUMEN_PROVIDER=scripted` or the Provider selector).
 - Read-only / dry-run / drive modes; prompt-injection warning; session timer; structured action log; scripted demos and driver smoke test.
 - Push-to-talk placeholder (no microphone or STT yet).
-- GitHub Actions CI and Linux installer build (`AppImage` + `.deb`).
+- Signed Linux releases: Ed25519 signatures on the AppImage, deb, checksums, provenance, and channel manifests, plus GitHub build-provenance attestations.
+- Stable/beta update channels with staged rollout, signed AppImage self-updates, verified deb downloads, rollback, and a post-update health check; updates pause during active sessions.
+- GitHub Actions CI, signed Linux installer builds (`AppImage` + `.deb`), and release/channel workflows.
 
 ## Run it
 
@@ -44,9 +46,11 @@ Most desktop sessions already run the accessibility bus. If it is missing, Lumen
 
 Open the workflow run and download:
 
-- `Lumen-x86_64.AppImage`
-- `lumen_amd64.deb`
-- `SHA256SUMS.txt`
+- `Lumen-x86_64.AppImage` and `Lumen-x86_64.AppImage.sig`
+- `lumen_amd64.deb` and `lumen_amd64.deb.sig`
+- `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`
+- `provenance.json`, `provenance.json.sig`, and `lumen-release-public.pem`
+- `stable.json` or `beta.json` (the signed channel manifest)
 
 For the AppImage, mark it executable and run it:
 
@@ -93,6 +97,44 @@ Gemini 4 Neon is the default Provider. Lumen sends the request text plus a compa
 
 The key is stored in the app's local `settings.json` under the Electron user data folder. It is never written to logs. For a production build, replace this with OS keychain storage.
 
+## Signed releases, channels, and auto-updates
+
+### Release signing and provenance
+
+Release and package workflows run `scripts/sign-release.mjs` after `pnpm dist:linux`. It:
+
+- signs the AppImage and deb with Ed25519 (`.sig` files);
+- writes `SHA256SUMS.txt`, its signature, `provenance.json`, its signature, and the public key;
+- builds and signs a `stable.json` or `beta.json` channel manifest with artifact URLs, sizes, hashes, signatures, rollout percentage, and notes.
+
+Set the repository secret `LUMEN_SIGNING_PRIVATE_KEY` to a PKCS#8 Ed25519 private key PEM for a persistent signer. Without it, workflows use an ephemeral key for that run and publish the public key with the release. A pre-release tag such as `v0.2.0-beta.1` publishes the `beta` channel; normal tags publish `stable`. The release workflow also creates a GitHub build-provenance attestation for the installers, checksums, and provenance.
+
+### Update channels, staged rollout, and rollback
+
+The app reads `${channel}.json` from the default feed `https://raw.githubusercontent.com/Hocine123321/lumen-desktop/main/updates/`. Release publishing commits `updates/<channel>.json` to `main`; the **Update channel** workflow (manual dispatch) can promote any signed release to stable or beta, change the rollout percentage, or publish an older signed release as a rollback. Rollout eligibility is bucketed deterministically from the install ID, channel, and version, so partial rollouts reach a stable share of installs. Rollback manifests bypass the rollout percentage.
+
+In the app's **Updates** panel and Settings:
+
+- Choose **Stable** or **Beta** and save settings; auto-update can be enabled or disabled.
+- **Check for updates** verifies the signed manifest and compares versions.
+- **Install** verifies size, SHA-256, SHA-512, and the Ed25519 artifact signature before replacing the AppImage atomically. The previous AppImage is kept as `<app>.previous`.
+- Updates never install or roll back while a session is active (enforced by the main process; auto-update waits for the session to end).
+- On the next launch after an AppImage update, a post-update health check requires the main window to load, the renderer to report ready, and the app to stay up. Repeated failures or a timeout roll back to the previous AppImage and relaunch it.
+- **Roll back** restores the previous signed AppImage manually and asks for a restart.
+- Debian builds download and verify the `.deb` into the user data folder for installation with the package manager.
+
+### Channel control
+
+Run **Update channel** from GitHub Actions with:
+
+- `channel`: `stable` or `beta`;
+- `tag`: the release tag to publish (for example `v0.1.0`);
+- `rollout_percent`: `0`–`100`;
+- `rollback`: `true` to publish this release as a downgrade for installs on a newer version;
+- `notes`: optional channel notes.
+
+The workflow downloads the signed release assets, verifies every artifact signature, builds and signs the channel manifest, and commits it to `updates/<channel>.json` on `main`.
+
 ## Tests and installers
 
 ```bash
@@ -108,8 +150,9 @@ pnpm dist:linux
 GitHub Actions:
 
 - `.github/workflows/ci.yml` runs typecheck, unit tests, build, fixture Electron e2e, and a real X11 e2e under Xvfb + openbox + `dbus-run-session`. The X11 test uses real screen capture, OCR targeting of a Tk target dialog's buttons, `xdotool` clicks and typing, approval gates, and DOM verification of the scratch field.
-- `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes and uploads them with checksums as workflow artifacts.
-- `.github/workflows/release.yml` runs on `v*` tags or versioned `package.json` changes on `main`, verifies the tag/version, builds, and publishes a GitHub Release. `v0.1.0` is live.
+- `.github/workflows/linux-packages.yml` builds the Linux x64 `AppImage` and `.deb` on main pushes, signs them with checksums and provenance, attests build provenance, and uploads them as workflow artifacts.
+- `.github/workflows/release.yml` runs on `v*` tags or versioned `package.json` changes on `main`, verifies the tag/version, builds, signs, attests, publishes a GitHub Release (pre-releases for beta tags), and publishes the channel feed. `v0.1.0` is live.
+- `.github/workflows/channel.yml` manually publishes or rolls back a stable/beta channel at a chosen rollout percentage.
 - See [docs/RELEASE_PIPELINE.md](docs/RELEASE_PIPELINE.md) for the release and compiler plan.
 
 ## Known limitations (on purpose)
@@ -123,7 +166,9 @@ GitHub Actions:
 - Send/delete approval is a per-plan gate before execution; there is no per-step re-approval yet.
 - Voice is a UI placeholder; no microphone, STT, TTS, or live Gemini Live audio.
 - No OpenAI models or packages. Gemini 4 Neon is the only live planner.
-- Unsigned installers, no auto-update, no Snap/Flatpak/rpm, no enterprise SSO/DLP/audit export.
+- AppImage self-update is supported; deb builds download and verify the package but rely on the system package manager to install it.
+- Without `LUMEN_SIGNING_PRIVATE_KEY`, workflows sign with an ephemeral per-run Ed25519 key whose public key is published with that release; set the secret for a persistent signer and optional public-key pinning (`LUMEN_UPDATE_PINNED_PUBLIC_KEY`).
+- No Snap/Flatpak/rpm, no enterprise SSO/DLP/audit export, no delta updates.
 - The screen may contain sensitive data; keep password managers closed and use Stop.
 
 ## Layout
@@ -134,14 +179,18 @@ GitHub Actions:
 - `src/main/observe.ts` — combines active window, accessibility, and OCR into one observation.
 - `src/main/resolver.ts` — accessibility-first semantic target ranking and resolution.
 - `src/main/actions.ts` — semantic action execution and verification.
+- `src/main/updateManager.ts` — signed update checks, staged rollout, install/rollback, and post-update health checks.
+- `src/shared/updates.ts` / `updateSchemas.ts` — update version/rollout logic and manifest schemas.
+- `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
+- `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI and CSS.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, Gemini adapter, AT-SPI role mapping.
-- `tests/unit/` — Vitest unit tests (resolver, OCR TSV, policy, state machine, providers, helpers).
-- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider).
+- `tests/unit/` — Vitest unit tests (desktop session, update manager, release signing scripts, policy, state machine, providers, helpers).
+- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, signed update install/rollback flow).
 - `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real capture, OCR + xdotool actions, scratch typing).
 - `docs/PROTOTYPE.md` — prototype acceptance and handoff notes.
-- `docs/RELEASE_PIPELINE.md` — compiler workflows, tags, GitHub Releases, checksums, and rollback plan.
+- `docs/RELEASE_PIPELINE.md` — signed release workflows, update channels, staged rollout, rollback, and recovery plan.
 - `docs/PLAN2.md` — full polished rewrite plan (Plan 2 of 2).
 
 ## License

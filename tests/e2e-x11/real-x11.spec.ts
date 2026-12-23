@@ -6,7 +6,7 @@ import {
   type Page
 } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -176,6 +176,8 @@ test.describe.serial('Lumen real X11 session', () => {
         LUMEN_DRIVER: 'xdotool',
         LUMEN_PROVIDER: 'scripted',
         LUMEN_DISABLE_GLOBAL_SHORTCUTS: '1',
+        LUMEN_UPDATE_DISABLED: '1',
+        LUMEN_USER_DATA_DIR: mkdtempSync(path.join(tmpdir(), 'lumen-x11-e2e-')),
         GEMINI_API_KEY: ''
       }
     });

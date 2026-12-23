@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: read
+  id-token: write
+  attestations: write
 
 concurrency:
   group: lumen-packages-${{ github.ref }}
@@ -32,19 +34,49 @@ jobs:
           pnpm test
       - name: Build Linux installers
         run: pnpm dist:linux
-      - name: Write checksums
+      - name: Sign artifacts, checksums, and provenance
+        env:
+          LUMEN_SIGNING_PRIVATE_KEY: ${{ secrets.LUMEN_SIGNING_PRIVATE_KEY }}
         run: |
-          cd release
-          sha256sum Lumen-*.AppImage lumen_*.deb > SHA256SUMS.txt
-          ls -lh
-      - name: Upload AppImage, deb, and checksums
+          version="$(node -p "require('./package.json').version")"
+          channel="stable"
+          case "$version" in *-*) channel="beta" ;; esac
+          node scripts/sign-release.mjs \
+            --dir release --out release \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "v${version}" \
+            --version "$version" \
+            --channel "$channel" \
+            --rollout 100 \
+            --commit "$GITHUB_SHA" \
+            --workflow "$GITHUB_WORKFLOW_REF" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT"
+          ls -lh release
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            release/Lumen-*.AppImage
+            release/lumen_*.deb
+            release/SHA256SUMS.txt
+            release/provenance.json
+      - name: Upload signed installers, checksums, provenance, and channel manifest
         uses: actions/upload-artifact@v7
         with:
           name: lumen-linux-x64-installers
           path: |
             release/Lumen-*.AppImage
+            release/Lumen-*.AppImage.sig
             release/lumen_*.deb
+            release/lumen_*.deb.sig
             release/SHA256SUMS.txt
+            release/SHA256SUMS.txt.sig
+            release/provenance.json
+            release/provenance.json.sig
+            release/lumen-release-public.pem
+            release/stable.json
+            release/beta.json
             release/latest-linux.yml
           if-no-files-found: error
           retention-days: 14
