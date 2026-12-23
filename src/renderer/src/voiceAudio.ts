@@ -47,7 +47,7 @@ export function encodePcm16Base64(samples: Int16Array): string {
   return btoa(binary);
 }
 
-export function decodePcm16Base64(data: string): Float32Array {
+export function decodePcm16Base64(data: string): Float32Array<ArrayBuffer> {
   if (!data) return new Float32Array(0);
   let binary: string;
   try {
