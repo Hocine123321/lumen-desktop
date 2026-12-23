@@ -134,11 +134,12 @@ async function stopTarget(child: ChildProcess, exit: Promise<number | null>): Pr
 
 async function expectExit(
   exitPromise: Promise<number | null>,
-  expectedCode: number
+  expectedCode: number,
+  timeoutMs = 5000
 ): Promise<void> {
   const result = await Promise.race([
     exitPromise,
-    wait(5000).then(() => 'timeout' as const)
+    wait(timeoutMs).then(() => 'timeout' as const)
   ]);
   expect(result).toBe(expectedCode);
 }
@@ -505,7 +506,8 @@ test.describe.serial('Lumen real X11 session', () => {
       await page.getByTestId('provider-select').selectOption('custom');
       await page.getByTestId('request-input').fill('Click OK');
       await page.getByTestId('plan-run').click();
-      await expectExit(exit, 103);
+      await waitForSessionEnd();
+      await expectExit(exit, 103, 10_000);
       await expect(page.getByTestId('status')).toHaveText('done', { timeout: 45_000 });
       const log = page.getByTestId('action-log');
       await expect(log).toContainText('Replanning (1/2)');

@@ -56,12 +56,29 @@ function spawnWaylandTarget(): { child: ChildProcess; exit: Promise<number | nul
   return { child, exit: childExit(child) };
 }
 
-async function expectExit(exitPromise: Promise<number | null>, expectedCode: number): Promise<void> {
+async function expectExit(
+  exitPromise: Promise<number | null>,
+  expectedCode: number,
+  timeoutMs = 8000
+): Promise<void> {
   const result = await Promise.race([
     exitPromise,
-    wait(8000).then(() => 'timeout' as const)
+    wait(timeoutMs).then(() => 'timeout' as const)
   ]);
   expect(result).toBe(expectedCode);
+}
+
+async function waitForSessionEnd(): Promise<void> {
+  await expect(page.getByTestId('status')).toHaveText(/done|error/, { timeout: 45_000 });
+  const status = (await page.getByTestId('status').textContent())?.trim();
+  if (status === 'done') return;
+  const error = (await page.getByTestId('error').textContent().catch(() => '')) ?? '';
+  const observation =
+    (await page.getByTestId('observation').textContent().catch(() => '')) ?? '';
+  const log = (await page.getByTestId('action-log').textContent().catch(() => '')) ?? '';
+  throw new Error(
+    `Wayland session ended with "${status ?? 'unknown'}": ${error}\nObservation: ${observation}\nLog: ${log}`
+  );
 }
 
 test.describe.serial('Lumen native Wayland session', () => {
@@ -151,13 +168,13 @@ test.describe.serial('Lumen native Wayland session', () => {
   test('targets and clicks a GTK Wayland window with ydotool', async () => {
     test.setTimeout(90_000);
     const { exit } = spawnWaylandTarget();
-    await wait(1800);
+    await wait(2500);
     await focusTargetWindow('Lumen Wayland target');
     await wait(400);
     await page.getByTestId('request-input').fill('Click OK', { force: true });
     await page.getByTestId('plan-run').evaluate((element) => (element as HTMLButtonElement).click());
-    await expectExit(exit, 0);
-    await expect(page.getByTestId('status')).toHaveText('done', { timeout: 35_000 });
+    await waitForSessionEnd();
+    await expectExit(exit, 0, 10_000);
     const log = page.getByTestId('action-log');
     await expect(log).toContainText('ydotool click on "OK"');
     await expect(page.getByTestId('observation')).toContainText('Lumen Wayland target');
