@@ -5,7 +5,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 ## What the prototype proves
 
 - [x] Electron app runs on Linux x64 with X11/XWayland or native Wayland (`--ozone-platform` selected from the session; `LUMEN_FORCE_X11=1` forces X11).
-- [x] Live capture worker using `getDisplayMedia` (XDG desktop portal PipeWire on Wayland, Electron screen source on X11): 15–30 FPS change metadata with adaptive downshift, bounded in-memory snapshots, coalesced preview, fixture fallback, and a slower degraded desktopCapturer fallback.
+- [x] Live capture worker using `getDisplayMedia` (XDG desktop portal PipeWire on Wayland, Electron screen source on X11): 15–30 FPS change metadata with adaptive downshift, bounded in-memory snapshots, coalesced preview, one worker retry before fallback, fixture fallback, and a slower degraded desktopCapturer fallback.
 - [x] Semantic observation: active window via `xdotool` on X11 or AT-SPI on Wayland, accessibility targets and state signals via AT-SPI over D-Bus, OCR fallback via `tesseract` TSV parsing, and a de-duplicated active-window-aware UI graph.
 - [x] Accessibility-first target resolution with OCR fallback, an optional vision adapter seam, resolution retries, disabled-target waits, ambiguity/alternative reporting, and confidence scoring.
 - [x] Transparent click-through overlay with highlight rectangle and status pill (best-effort positioning on Wayland).
@@ -34,7 +34,7 @@ This is **Plan 1 of 2**: a working vertical slice. It proves the loop and the Li
 - `pnpm build`
 - `xvfb-run -a pnpm test:e2e` (Playwright Electron, fixture capture/driver, scripted provider)
 - Real X11 e2e under Xvfb (1920×1080) + openbox + `dbus-run-session`, with `tesseract-ocr`, `python3-tk` (test target window), `at-spi2-core`, and `xdotool`
-- Wayland e2e under headless sway + `xdg-desktop-portal-wlr` + PipeWire/WirePlumber + `ydotool`, with a GTK Wayland target
+- Wayland e2e under headless sway (`WLR_BACKENDS=headless,libinput`) + `seatd` + `xdg-desktop-portal-wlr` + PipeWire/WirePlumber + `ydotool`, with `tesseract-ocr`, GTK toolkit accessibility enabled, and a GTK Wayland target
 
 `.github/workflows/release.yml` must upload:
 
@@ -66,11 +66,11 @@ Use a test account and a non-production machine. Keep password managers closed.
 15. Resize the window and navigate between **Session** and **Settings** with the keyboard: confirm tabs, controls, empty/loading/error/approval states, and focus outlines remain usable at narrow widths.
 16. Save a Gemini API key, return to **Session**, and hold **Hold to talk** (or turn on **Continuous**) and say a short request such as `Show me where to click`. Confirm the Voice steering panel shows Connecting/Listening/Speaking states, live user and model transcripts appear, speaking during a reply stops playback (barge-in), **Mute** pauses microphone input, **Stop voice** ends the session and releases the microphone, and the finalized transcript runs through the normal observation, plan, and approval path. With no Gemini key, confirm the panel and transcript show the clear missing-key error before any microphone permission is needed.
 17. Start capture and confirm the Perception row shows the selected backend/platform, FPS, frame age, and dropped frames. Run a task whose first plan targets a missing control: confirm Lumen logs a replan, re-observes, and finishes with the corrected plan, and that a replanned send/delete still waits for approval. Press **Stop session** during verification and confirm the active wait cancels promptly.
-18. On a native Wayland session with `xdg-desktop-portal`, PipeWire, and `ydotool`, confirm **Start capture** shows `wayland` and `display-media`, the preview updates, and clicking a Wayland GTK window works with `ydotool` (overlay positioning is best-effort).
+18. On a native Wayland session with `xdg-desktop-portal`, PipeWire, and `ydotool`, confirm **Start capture** shows `wayland` and `display-media`, the preview updates, and clicking a Wayland GTK window works with `ydotool` (overlay positioning is best-effort; disable pointer acceleration for reliable absolute ydotool moves).
 
 ## Known limitations to carry into Plan 2
 
-- Linux x64 only; cross-platform builds are still deferred. Native Wayland capture uses the XDG desktop portal + PipeWire with `ydotool`; overlay positioning on Wayland is best-effort.
+- Linux x64 only; cross-platform builds are still deferred. Native Wayland capture uses the XDG desktop portal + PipeWire with `ydotool`; overlay positioning on Wayland is best-effort. Wayland has no global window position, so GTK's AT-SPI extents are window-relative and accessibility-derived click coordinates assume a target at the screen origin (or fall back to OCR bounds), and ydotool absolute moves assume flat pointer acceleration.
 - Live capture runs at 15–30 FPS for change metadata with adaptive downshift and bounded in-memory snapshots; the preview is coalesced and the desktopCapturer fallback is slower/degraded. Only the primary display is supported.
 - Accessibility depends on target apps exposing AT-SPI; OCR fallback is line-level, not a vision model. The vision grounding adapter seam is present but no vision model is configured.
 - Verification is bounded (live snapshot diff, OCR, target state, window title); invisible changes may report unverified.
