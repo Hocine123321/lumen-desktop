@@ -476,7 +476,7 @@ export default function RealTestsPanel({
 
       <section className="settings-card click-target-card" aria-label="Click target">
         <div>
-          <h2>Click target</h2>
+          <h2>Safe click target</h2>
           <p>
             The <strong>AI clicks the Test button</strong> test asks the planner to click this
             button. Clicks are counted below, and you can click it yourself too.

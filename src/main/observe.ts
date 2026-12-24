@@ -8,7 +8,7 @@ import type {
 } from '../shared/types';
 import { truncate, normalizeText, isOwnWindowTarget, matchesOwnWindowTitle } from '../shared/targets';
 import { buildUiGraph } from '../shared/uiGraph';
-import { alignWaylandTargets } from '../shared/wayland';
+import { alignWaylandTargets, alignWaylandTargetsToOcr } from '../shared/wayland';
 import { observeAccessibility } from './accessibility';
 import { captureScreenshot } from './desktop';
 import type { CaptureAccess, SnapshotFrame } from './liveCapture';
@@ -211,12 +211,15 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   );
   if (activeIsOwn) activeWindow = null;
   let accessibilityTargets = accessibility.targets;
+  let swayAligned = false;
   if (platform === 'wayland' && accessibilityTargets.length > 0) {
     const swayWindows = await getSwayWindows().catch(() => []);
     if (swayWindows.length > 0) {
       accessibilityTargets = alignWaylandTargets(accessibilityTargets, swayWindows);
+      swayAligned = true;
     }
   }
+  const waylandUnAligned = platform === 'wayland' && !swayAligned;
   if (ownTitles.length > 0) {
     accessibilityTargets = accessibilityTargets.filter(
       (target) => !isOwnWindowTarget(target, ownTitles)
@@ -236,7 +239,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   let ocrNotice: string | undefined;
   const maskOwnOcrTargets = (targets: ResolvedTarget[]): ResolvedTarget[] => {
     const own = options.excludeRect;
-    if (!own) return targets;
+    if (!own || waylandUnAligned) return targets;
     const win = activeWindow;
     return targets.filter((target) => {
       if (!centerInside(target.bounds, own)) return true;
@@ -340,12 +343,14 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
           );
         });
       const accessibilitySufficient =
+        !waylandUnAligned &&
         accessibility.status === 'ready' &&
         hintMatched &&
         (activeAxCount >= 2 || (activeIsOwn && accessibilityTargets.length > 0));
       if (!accessibilitySufficient) {
         if (!activeIsOwn) await runActiveCrop();
         const needsFullOcr =
+          waylandUnAligned ||
           accessibility.status !== 'ready' ||
           activeTargets.length === 0 ||
           !activeWindow ||
@@ -363,6 +368,9 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       }
     }
     ocrTargets = maskOwnOcrTargets([...activeTargets, ...fullTargets]);
+    if (waylandUnAligned) {
+      accessibilityTargets = alignWaylandTargetsToOcr(accessibilityTargets, ocrTargets);
+    }
     if (ocrTargets.length > 0) ocrStatus = 'ready';
     else if (ocrStatus !== 'unavailable') ocrStatus = 'empty';
   }

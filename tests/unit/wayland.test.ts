@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { alignWaylandTargets, parseSwayWindows } from '../../src/shared/wayland';
+import {
+  alignWaylandTargets,
+  alignWaylandTargetsToOcr,
+  parseSwayWindows
+} from '../../src/shared/wayland';
 import type { ResolvedTarget } from '../../src/shared/types';
 
 const sampleTree = {
@@ -236,5 +240,54 @@ describe('Wayland compositor geometry', () => {
       width: 80,
       height: 30
     });
+  });
+
+  it('replaces relative accessibility bounds with unique OCR screen bounds', () => {
+    const accessibility = [
+      axTarget({
+        label: 'OK',
+        bounds: { x: 120, y: 80, width: 80, height: 28 }
+      })
+    ];
+    const ocr: ResolvedTarget[] = [
+      {
+        role: 'text',
+        label: 'OK',
+        bounds: { x: 620, y: 390, width: 24, height: 16 },
+        source: 'ocr',
+        confidence: 0.92
+      }
+    ];
+    const aligned = alignWaylandTargetsToOcr(accessibility, ocr);
+    expect(aligned[0].bounds).toEqual({ x: 620, y: 390, width: 24, height: 16 });
+    expect(aligned[0].label).toBe('OK');
+    expect(aligned[0].source).toBe('accessibility');
+  });
+
+  it('keeps accessibility bounds when OCR is missing or ambiguous', () => {
+    const accessibility = [
+      axTarget({
+        label: 'Save',
+        bounds: { x: 10, y: 20, width: 60, height: 24 }
+      })
+    ];
+    expect(alignWaylandTargetsToOcr(accessibility, [])).toEqual(accessibility);
+    const twoMatches: ResolvedTarget[] = [
+      {
+        role: 'text',
+        label: 'Save',
+        bounds: { x: 100, y: 100, width: 30, height: 14 },
+        source: 'ocr',
+        confidence: 0.9
+      },
+      {
+        role: 'text',
+        label: 'Save',
+        bounds: { x: 300, y: 100, width: 30, height: 14 },
+        source: 'ocr',
+        confidence: 0.9
+      }
+    ];
+    expect(alignWaylandTargetsToOcr(accessibility, twoMatches)).toEqual(accessibility);
   });
 });

@@ -144,3 +144,55 @@ export function alignWaylandTargets(
     };
   });
 }
+
+const INTERACTIVE_ROLES = new Set<ResolvedTarget['role']>([
+  'button',
+  'link',
+  'menuItem',
+  'textField',
+  'tab',
+  'checkbox',
+  'radio',
+  'comboBox',
+  'listItem'
+]);
+
+/**
+ * On Wayland compositors without a compositor geometry API (anything but
+ * sway), accessibility extents are window-relative. When the screen OCR sees
+ * exactly one uniquely labelled control, its bounds are absolute screen
+ * coordinates and can replace the relative accessibility rectangle.
+ */
+export function alignWaylandTargetsToOcr(
+  targets: ResolvedTarget[],
+  ocr: ResolvedTarget[]
+): ResolvedTarget[] {
+  if (targets.length === 0 || ocr.length === 0) return targets;
+  const ocrByLabel = new Map<string, ResolvedTarget[]>();
+  for (const target of ocr) {
+    if (target.source !== 'ocr') continue;
+    const label = normalizeText(target.label);
+    if (!label) continue;
+    const list = ocrByLabel.get(label);
+    if (list) list.push(target);
+    else ocrByLabel.set(label, [target]);
+  }
+  if (ocrByLabel.size === 0) return targets;
+  return targets.map((target) => {
+    if (target.source !== 'accessibility' || !INTERACTIVE_ROLES.has(target.role)) {
+      return target;
+    }
+    const label = normalizeText(target.label);
+    if (!label) return target;
+    const candidates = ocrByLabel.get(label);
+    if (!candidates || candidates.length !== 1) return target;
+    const match = candidates[0];
+    const changed =
+      Math.abs(match.bounds.x - target.bounds.x) > 1 ||
+      Math.abs(match.bounds.y - target.bounds.y) > 1 ||
+      Math.abs(match.bounds.width - target.bounds.width) > 2 ||
+      Math.abs(match.bounds.height - target.bounds.height) > 2;
+    if (!changed) return target;
+    return { ...target, bounds: { ...match.bounds } };
+  });
+}

@@ -44,7 +44,7 @@ export interface RealTestContext {
   prepareTestsPage(): Promise<void>;
   clearScratch(): Promise<void>;
   readScratch(): Promise<string>;
-  readClickTarget(): Promise<{ count: number; bounds: Rect | null }>;
+  readClickTarget(accurate?: boolean): Promise<{ count: number; bounds: Rect | null }>;
   setSyntheticTargets(targets: ResolvedTarget[]): void;
   launchDialog(title: string, marker: string): Promise<DialogHandle>;
   sleep(ms: number): Promise<void>;
@@ -150,17 +150,32 @@ async function planForTest(
   details: string[]
 ): Promise<Plan> {
   ctx.log('info', 'real-test', `Observing the desktop for "${realTestTitle(testId)}"…`);
+  const observeStarted = ctx.now();
   const observation = await ctx.observe();
+  const observeMs = Math.max(0, ctx.now() - observeStarted);
   const summary = observationSummary(observation);
-  details.push(summary);
-  ctx.log('debug', 'real-test', summary);
+  details.push(`${summary} (${observeMs} ms)`);
+  ctx.log('debug', 'real-test', `${summary} in ${observeMs} ms`);
   if (observation.notice) {
     ctx.log('warn', 'real-test', `Observation note: ${observation.notice}`);
     details.push(`Observation note: ${truncate(observation.notice, 160)}`);
   }
   ctx.log('info', 'real-test', `Asking the live planner (${planner.provider}) for a plan…`);
+  const planStarted = ctx.now();
   const plan = await ctx.plan(planner, prompt, observation);
-  details.push(`Plan: ${plan.title} (${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'})`);
+  const planMs = Math.max(0, ctx.now() - planStarted);
+  details.push(
+    `Planner replied in ${planMs} ms: ${plan.title} (${plan.steps.length} step${
+      plan.steps.length === 1 ? '' : 's'
+    })`
+  );
+  ctx.log(
+    'info',
+    'real-test',
+    `Planner replied in ${planMs} ms with ${plan.steps.length} step${
+      plan.steps.length === 1 ? '' : 's'
+    }: ${plan.title}`
+  );
   for (const step of plan.steps) {
     details.push(`Planned: ${describeAction(step)}`);
   }
@@ -184,13 +199,18 @@ async function executePlanSteps(
       `Executing step ${index + 1}/${plan.steps.length}: ${describeAction(step)}`
     );
     await ctx.sleep(150);
+    const stepStarted = ctx.now();
     const result = await ctx.executeStep(step);
+    const stepMs = Math.max(0, ctx.now() - stepStarted);
     const outcome = result.ok
       ? result.verified
         ? 'verified'
         : 'executed (unverified)'
       : 'failed';
-    const line = `${describeAction(step)} → ${outcome}: ${truncate(result.detail, 200)}`;
+    const line = `${describeAction(step)} → ${outcome} in ${stepMs} ms: ${truncate(
+      result.detail,
+      200
+    )}`;
     details.push(line);
     ctx.log(result.ok ? (result.verified ? 'info' : 'warn') : 'error', 'real-test', line);
     if (!result.ok) {
@@ -357,8 +377,8 @@ export async function runRealTest(
       // The observation may briefly hide Lumen on X11; bring the Tests page
       // back to the front and refresh the button bounds before clicking.
       await ctx.prepareTestsPage();
-      await ctx.sleep(100);
-      const ready = await ctx.readClickTarget();
+      await ctx.sleep(120);
+      const ready = await ctx.readClickTarget(true);
       if (!ready.bounds) {
         throw new RealTestFailure('The Click target button disappeared before the click.');
       }

@@ -45,7 +45,7 @@ import type {
   Settings
 } from '../shared/types';
 import { isRealTestId } from '../shared/realTests';
-import { describeTarget, truncate } from '../shared/targets';
+import { describeTarget, normalizeText, truncate } from '../shared/targets';
 import { requestGeminiPlan } from '../shared/geminiProvider';
 import { listOpenCodeModels, requestOpenCodePlan } from '../shared/opencodeProvider';
 import { requestCustomProviderPlan, testCustomProvider } from '../shared/customProvider';
@@ -61,15 +61,46 @@ import { getSwayWindowByPid, runSwayCommand, swaySocketPath } from './sway';
 import { focusWindowForTarget } from './windowFocus';
 import type { WindowFocusTarget } from '../shared/windowing';
 import { DiagnosticLog } from './diagnostics';
+import { ocrImage } from './ocr';
 import { runRealTest, type DialogHandle, type RealTestContext } from './realTests';
+
+function findExecutableOnPath(name: string): boolean {
+  for (const directory of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!directory) continue;
+    try {
+      if (existsSync(path.join(directory, name))) return true;
+    } catch {
+      // Ignore unreadable PATH entries.
+    }
+  }
+  return false;
+}
 
 const nativeWayland =
   process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY);
 if (process.platform === 'linux') {
   if (nativeWayland && process.env.LUMEN_FORCE_X11 !== '1') {
-    app.commandLine.appendSwitch('ozone-platform', 'wayland');
+    const forcedWayland =
+      process.env.LUMEN_FORCE_WAYLAND === '1' ||
+      process.env.LUMEN_PLATFORM?.trim().toLowerCase() === 'wayland' ||
+      process.env.LUMEN_DRIVER === 'ydotool';
+    const ydotoolSocket = process.env.YDOTOOL_SOCKET?.trim() || '/tmp/.ydotool_socket';
+    const canUseX11 = Boolean(process.env.DISPLAY);
+    const nativeReady =
+      forcedWayland ||
+      !canUseX11 ||
+      (process.env.LUMEN_DRIVER !== 'fixture' &&
+        findExecutableOnPath('ydotool') &&
+        existsSync(ydotoolSocket));
+    if (nativeReady) {
+      app.commandLine.appendSwitch('ozone-platform', 'wayland');
+    } else {
+      app.commandLine.appendSwitch('ozone-platform', 'x11');
+      if (!process.env.LUMEN_PLATFORM) process.env.LUMEN_PLATFORM = 'x11';
+    }
   } else {
     app.commandLine.appendSwitch('ozone-platform', 'x11');
+    if (nativeWayland && !process.env.LUMEN_PLATFORM) process.env.LUMEN_PLATFORM = 'x11';
   }
   app.commandLine.appendSwitch('enable-transparent-visuals');
 }
@@ -573,7 +604,43 @@ async function clearScratchField(): Promise<void> {
   );
 }
 
-async function readClickTargetState(): Promise<{ count: number; bounds: Rect | null }> {
+async function findClickTargetOnScreen(): Promise<Rect | null> {
+  try {
+    const shot = await captureAccess.snapshotAfter(Date.now() - 80, 900);
+    const ocr = await ocrImage(shot.image);
+    if (ocr.status !== 'ready') return null;
+    const matches = ocr.targets.filter((target) => {
+      const label = normalizeText(target.label);
+      if (!label || label.startsWith('safe')) return false;
+      return (
+        label === 'click target' ||
+        (label.length <= 24 && label.includes('click') && label.includes('target'))
+      );
+    });
+    matches.sort(
+      (a, b) =>
+        b.bounds.y + b.bounds.height / 2 - (a.bounds.y + a.bounds.height / 2) ||
+        b.bounds.x - a.bounds.x
+    );
+    const match = matches[0];
+    if (!match) return null;
+    const display = screen.getPrimaryDisplay().bounds;
+    const scaleX = display.width / Math.max(1, shot.width);
+    const scaleY = display.height / Math.max(1, shot.height);
+    return {
+      x: Math.round(display.x + match.bounds.x * scaleX),
+      y: Math.round(display.y + match.bounds.y * scaleY),
+      width: Math.max(1, Math.round(match.bounds.width * scaleX)),
+      height: Math.max(1, Math.round(match.bounds.height * scaleY))
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readClickTargetState(
+  accurate = false
+): Promise<{ count: number; bounds: Rect | null }> {
   const dom = await runInRenderer<ClickTargetDom>(
     `(() => {
       const el = document.querySelector('[data-testid="real-test-click-target"]');
@@ -584,6 +651,18 @@ async function readClickTargetState(): Promise<{ count: number; bounds: Rect | n
     })()`,
     { count: 0, rect: null }
   );
+  if (accurate) {
+    const screenBounds = await findClickTargetOnScreen();
+    if (screenBounds) {
+      diag('debug', 'real-test', 'Located the Click target button from a fresh screenshot.');
+      return { count: dom.count, bounds: screenBounds };
+    }
+    diag(
+      'debug',
+      'real-test',
+      'Screenshot OCR did not locate Click target; using the window geometry fallback.'
+    );
+  }
   const rect = dom.rect;
   if (!rect || rect.width < 4 || rect.height < 4) {
     return { count: dom.count, bounds: null };
@@ -629,8 +708,18 @@ async function prepareTestsPage(): Promise<void> {
     if (rect && rect.width > 4 && rect.height > 4) break;
     await delay(60);
   }
+  await runInRenderer<boolean>(
+    `(() => {
+      const el = document.querySelector('[data-testid="real-test-click-target"]');
+      if (!el) return false;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      return true;
+    })()`,
+    false
+  );
+  await delay(80);
   await revealMainWindow();
-  await delay(100);
+  await delay(120);
 }
 
 async function ensureCaptureStarted(): Promise<void> {
@@ -744,12 +833,16 @@ async function launchDialog(title: string, marker: string): Promise<DialogHandle
   } else if (tool === 'tk') {
     args = ['-c', TK_DIALOG_SCRIPT, title, marker];
   }
+  const dialogEnv =
+    process.env.DISPLAY && tool !== 'tk'
+      ? { ...process.env, GDK_BACKEND: 'x11' }
+      : process.env;
   let exited = false;
   let exitCode: number | null = null;
   let spawnError = '';
   let child: ReturnType<typeof spawn> | null = null;
   try {
-    child = spawn(command, args, { stdio: 'ignore' });
+    child = spawn(command, args, { stdio: 'ignore', env: dialogEnv });
   } catch (error) {
     return {
       ok: false,
@@ -1232,7 +1325,7 @@ function registerIpc(): void {
         prepareTestsPage,
         clearScratch: clearScratchField,
         readScratch: readScratchField,
-        readClickTarget: readClickTargetState,
+        readClickTarget: (accurate) => readClickTargetState(accurate === true),
         setSyntheticTargets: (targets) => {
           syntheticTargets = targets;
           invalidateObservationCache();
