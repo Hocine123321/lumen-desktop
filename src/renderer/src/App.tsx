@@ -2221,18 +2221,20 @@ export default function App() {
           {appMode === 'product' ? (
             <button
               type="button"
-              className={`updates-indicator ${updateIndicatorActive ? 'is-active' : ''} ${
+              className={`updates-indicator ${updateIndicatorActive ? 'is-active' : 'is-idle'} ${
                 updatePhase === 'error' ? 'is-error' : ''
               }`}
               data-testid="updates-indicator"
-              aria-label={`Updates: ${updateIndicatorLabel}`}
+              aria-label={updateIndicatorActive ? `Updates: ${updateIndicatorLabel}` : 'Updates'}
               title="Open the Updates center"
               onClick={() => setUpdatesCenterOpen(true)}
             >
-              <Icon name={updateIndicatorIcon} size={15} />
-              <span>{updateIndicatorLabel}</span>
+              <Icon name={updateIndicatorIcon} size={16} />
               {updateIndicatorActive ? (
-                <span className="updates-indicator-dot" aria-hidden="true" />
+                <>
+                  <span>{updateIndicatorLabel}</span>
+                  <span className="updates-indicator-dot" aria-hidden="true" />
+                </>
               ) : null}
             </button>
           ) : null}
@@ -2246,18 +2248,23 @@ export default function App() {
               {platformNote}
             </span>
           ) : null}
-          <button
-            type="button"
-            className={`button save-button ${settingsDirty ? 'has-changes' : ''}`}
-            data-testid="save-settings"
-            onClick={() => void saveSettings()}
-            disabled={settingsSaveState === 'saving'}
-            title={settingsDirty ? 'Save settings to apply unsaved changes' : 'Save settings'}
-          >
-            {settingsDirty ? <span className="save-dot" aria-hidden="true" /> : null}
-            <Icon name="save" size={16} />
-            {settingsSaveState === 'saving' ? 'Saving…' : 'Save settings'}
-          </button>
+          {appMode === 'lab' ||
+          view === 'settings' ||
+          settingsDirty ||
+          settingsSaveState === 'saving' ? (
+            <button
+              type="button"
+              className={`button save-button ${settingsDirty ? 'has-changes' : ''}`}
+              data-testid="save-settings"
+              onClick={() => void saveSettings()}
+              disabled={settingsSaveState === 'saving'}
+              title={settingsDirty ? 'Save settings to apply unsaved changes' : 'Save settings'}
+            >
+              {settingsDirty ? <span className="save-dot" aria-hidden="true" /> : null}
+              <Icon name="save" size={16} />
+              {settingsSaveState === 'saving' ? 'Saving…' : 'Save settings'}
+            </button>
+          ) : null}
         </div>
       </header>
 

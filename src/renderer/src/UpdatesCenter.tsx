@@ -314,31 +314,34 @@ export function UpdatesCenter({
 
   return (
     <div className="updates-center">
-      <div className="modal-top updates-center-head">
-        <span className="modal-icon">
-          <Icon name="download" size={22} />
-        </span>
-        <div>
-          <span className="section-label">Updates center</span>
-          <h2>Updates and What&apos;s New</h2>
+      <div className="updates-center-head-wrap">
+        <div className="modal-top updates-center-head">
+          <span className="modal-icon">
+            <Icon name="download" size={22} />
+          </span>
+          <div>
+            <span className="section-label">Updates center</span>
+            <h2>Updates and What&apos;s New</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button updates-center-close"
+            data-testid="updates-center-close"
+            aria-label="Close Updates center"
+            title="Close"
+            onClick={onClose}
+          >
+            <Icon name="x" size={18} />
+          </button>
         </div>
-        <button
-          type="button"
-          className="icon-button updates-center-close"
-          data-testid="updates-center-close"
-          aria-label="Close Updates center"
-          title="Close"
-          onClick={onClose}
-        >
-          <Icon name="x" size={18} />
-        </button>
       </div>
 
-      <section
-        className={`settings-card update-card ${phase === 'error' ? 'is-error' : ''}`}
-        data-testid="updates-center-status"
-        aria-busy={unavailableBusy}
-      >
+      <div className="updates-center-body">
+        <section
+          className={`settings-card update-card ${phase === 'error' ? 'is-error' : ''}`}
+          data-testid="updates-center-status"
+          aria-busy={unavailableBusy}
+        >
         <div className="update-head">
           <span className="card-icon">
             <Icon name={statusIcon} size={20} />
@@ -436,6 +439,7 @@ export function UpdatesCenter({
           <Icon name="sliders" size={15} />
           Open Settings → Updates
         </button>
+      </div>
       </div>
     </div>
   );
