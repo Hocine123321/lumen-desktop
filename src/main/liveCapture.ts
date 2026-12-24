@@ -251,18 +251,33 @@ export class LiveCaptureService implements CaptureAccess {
   }
 
   async snapshot(): Promise<SnapshotFrame> {
-    if (this.latestSnapshot && Date.now() - this.latestSnapshot.timestamp <= 1500) {
+    if (this.latestSnapshot && Date.now() - this.latestSnapshot.timestamp <= 400) {
       return this.latestSnapshot;
     }
     if (this.running && this.mode === 'screen') {
-      const deadline = Date.now() + 1200;
+      const deadline = Date.now() + 550;
       while (Date.now() < deadline) {
-        if (this.latestSnapshot && Date.now() - this.latestSnapshot.timestamp <= 500) {
+        if (this.latestSnapshot && Date.now() - this.latestSnapshot.timestamp <= 250) {
           return this.latestSnapshot;
         }
-        await delay(40);
+        await delay(25);
       }
-      if (this.latestSnapshot) return this.latestSnapshot;
+      if (this.latestSnapshot) {
+        if (detectPlatformSession() === 'wayland') return this.latestSnapshot;
+        try {
+          const shot = await desktopCapturerScreenshot();
+          const fresh: SnapshotFrame = {
+            image: shot.image,
+            width: shot.width,
+            height: shot.height,
+            timestamp: Date.now()
+          };
+          this.latestSnapshot = fresh;
+          return fresh;
+        } catch {
+          return this.latestSnapshot;
+        }
+      }
     }
     const shot = await desktopCapturerScreenshot();
     const snapshot: SnapshotFrame = {
@@ -280,21 +295,33 @@ export class LiveCaptureService implements CaptureAccess {
       return this.latestSnapshot;
     }
     if (this.running && this.mode === 'screen') {
-      const deadline = Date.now() + Math.max(0, timeoutMs);
+      const deadline = Date.now() + Math.max(50, timeoutMs);
       while (Date.now() < deadline) {
         if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
           return this.latestSnapshot;
         }
-        await delay(30);
+        await delay(25);
       }
       if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
         return this.latestSnapshot;
       }
-      // Native Wayland has no X11 desktopCapturer fallback; return the latest
-      // stream frame rather than falling through to an X11-only capture call.
-      if (this.latestSnapshot && detectPlatformSession() === 'wayland') {
-        return this.latestSnapshot;
+      if (detectPlatformSession() !== 'wayland') {
+        try {
+          const shot = await desktopCapturerScreenshot();
+          const fresh: SnapshotFrame = {
+            image: shot.image,
+            width: shot.width,
+            height: shot.height,
+            timestamp: Date.now()
+          };
+          this.latestSnapshot = fresh;
+          return fresh;
+        } catch {
+          // Fall through to the last available snapshot.
+        }
       }
+      if (this.latestSnapshot) return this.latestSnapshot;
+      throw new Error('No fresh screen frame arrived in time.');
     }
     const shot = await desktopCapturerScreenshot();
     const snapshot: SnapshotFrame = {
@@ -387,7 +414,7 @@ export class LiveCaptureService implements CaptureAccess {
       const config: CaptureWorkerConfig = {
         fps: 30,
         maxSnapshotWidth: 1920,
-        snapshotIntervalMs: 200,
+        snapshotIntervalMs: 150,
         gridWidth: 64,
         gridHeight: 36
       };

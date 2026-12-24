@@ -49,6 +49,12 @@ export interface ActionContext {
   scratchTarget(): ResolvedTarget;
   capture(): CaptureAccess;
   vision?: VisionGrounder;
+  log?(
+    level: 'debug' | 'info' | 'warn' | 'error',
+    category: string,
+    message: string,
+    data?: string
+  ): void;
 }
 
 function delay(ms: number): Promise<void> {
@@ -128,10 +134,7 @@ function fixtureTarget(target: SemanticTarget): ResolvedTarget {
 }
 
 function needsScratchVerification(step: PlanStep): boolean {
-  return (
-    step.verification?.kind === 'targetText' &&
-    isScratchTarget(step.verification.target ?? step.target)
-  );
+  return step.kind === 'type' && isScratchTarget(step.target);
 }
 
 function isLumenApp(app: string | undefined): boolean {
@@ -163,6 +166,26 @@ function focusRequestFromResolved(target: ResolvedTarget): WindowFocusTarget | n
     pid: target.pid ?? null,
     bounds: target.bounds
   };
+}
+
+function sameFocusScope(a: WindowFocusTarget, b: WindowFocusTarget): boolean {
+  const aApp = normalizeText(a.app ?? '');
+  const bApp = normalizeText(b.app ?? '');
+  if (aApp && bApp && aApp !== bApp) return false;
+  const aWin = normalizeText(a.window ?? a.title ?? '');
+  const bWin = normalizeText(b.window ?? b.title ?? '');
+  if (aWin && bWin && aWin !== bWin && !aWin.includes(bWin) && !bWin.includes(aWin)) {
+    return false;
+  }
+  if (typeof a.pid === 'number' && typeof b.pid === 'number' && a.pid !== b.pid) return false;
+  return Boolean(
+    aApp ||
+      bApp ||
+      aWin ||
+      bWin ||
+      typeof a.pid === 'number' ||
+      typeof b.pid === 'number'
+  );
 }
 
 function targetlessNeedsPreviousWindow(step: PlanStep): boolean {
@@ -246,7 +269,7 @@ export class ActionExecutor {
 
     for (let attempt = 0; attempt < MAX_RESOLUTION_RETRIES; attempt += 1) {
       this.context.invalidateObservation();
-      const waitMs = attempt === 0 ? 180 : attempt === 1 ? 420 : 800;
+      const waitMs = attempt === 0 ? 120 : 260;
       if (!(await this.delayUnlessCancelled(waitMs))) break;
       const fresh = await this.context.observe({ profile: 'fast', targetHint: target });
       const freshContext = this.resolutionContext(fresh);
@@ -282,7 +305,7 @@ export class ActionExecutor {
     const deadline = Date.now() + timeoutMs;
     let current = resolved;
     while (Date.now() < deadline) {
-      if (!(await this.delayUnlessCancelled(140))) return current;
+      if (!(await this.delayUnlessCancelled(80))) return current;
       this.context.invalidateObservation();
       const observation = await this.context.observe({ profile: 'fast', targetHint: target });
       const report = resolveTargetDetailed(
@@ -427,6 +450,8 @@ export class ActionExecutor {
 
     let focusNote = '';
     let focusAttempted = false;
+    let preFocusSucceeded = false;
+    let preFocusRequest: WindowFocusTarget | null = null;
     if (!fixture) {
       if (step.target && !isScratchTarget(step.target)) {
         const preFocus = focusRequestFromSemantic(step.target);
@@ -434,12 +459,19 @@ export class ActionExecutor {
           const result = await this.context.focusWindow(preFocus);
           if (result.ok) {
             focusAttempted = true;
+            preFocusSucceeded = true;
+            preFocusRequest = preFocus;
             if (result.detail !== 'already focused') {
-              await this.delayUnlessCancelled(120);
+              await this.delayUnlessCancelled(60);
               this.context.invalidateObservation();
             }
           } else {
             focusNote = result.detail;
+            this.context.log?.(
+              'warn',
+              'action',
+              `Could not focus the window for "${step.label}": ${result.detail}`
+            );
           }
         }
       } else if (!step.target && targetlessNeedsPreviousWindow(step)) {
@@ -447,7 +479,7 @@ export class ActionExecutor {
         if (result.ok) {
           focusAttempted = true;
           if (result.detail !== 'already focused') {
-            await this.delayUnlessCancelled(100);
+            await this.delayUnlessCancelled(50);
             this.context.invalidateObservation();
           }
         }
@@ -460,10 +492,14 @@ export class ActionExecutor {
       resolution = await this.resolveTargetReport(step.target, driver);
       resolved = resolution.target;
       if (!resolved) {
+        const failureDetail = `${resolution.reason}${
+          focusNote ? ` Window focus note: ${focusNote}` : ''
+        }`;
+        this.context.log?.('warn', 'action', `Resolution failed for "${step.label}": ${failureDetail}`);
         return {
           ok: false,
           verified: false,
-          detail: `${resolution.reason}${focusNote ? ` Window focus note: ${focusNote}` : ''}`,
+          detail: failureDetail,
           driver: driver.name,
           confidence: resolution.confidence,
           alternatives: resolution.ambiguous
@@ -471,14 +507,24 @@ export class ActionExecutor {
             : undefined
         };
       }
+      this.context.log?.(
+        'debug',
+        'action',
+        `Resolved "${truncate(resolved.label, 80)}" for "${step.label}" (${resolved.source}, ${Math.round(
+          (resolution.confidence ?? 0) * 100
+        )}% at ${resolved.bounds.x},${resolved.bounds.y})`
+      );
       if (!fixture && !isScratchTarget(step.target)) {
         const resolvedFocus = focusRequestFromResolved(resolved);
-        if (resolvedFocus) {
+        const alreadyInScope = Boolean(
+          preFocusSucceeded && preFocusRequest && resolvedFocus && sameFocusScope(preFocusRequest, resolvedFocus)
+        );
+        if (resolvedFocus && !alreadyInScope) {
           const result = await this.context.focusWindow(resolvedFocus);
           if (result.ok) {
             if (result.detail !== 'already focused') {
               focusAttempted = true;
-              await this.delayUnlessCancelled(140);
+              await this.delayUnlessCancelled(60);
               this.context.invalidateObservation();
               const refreshed = await this.context.observe({
                 profile: 'fast',
@@ -498,11 +544,18 @@ export class ActionExecutor {
             }
           } else if (!focusNote) {
             focusNote = result.detail;
+            this.context.log?.(
+              'warn',
+              'action',
+              `Could not focus the resolved window for "${step.label}": ${result.detail}`
+            );
           }
+        } else if (alreadyInScope) {
+          focusAttempted = true;
         }
       }
       if (!fixture && resolved.enabled === false && !isScratchTarget(step.target)) {
-        const enabled = await this.waitForEnabled(step.target, resolved, 600);
+        const enabled = await this.waitForEnabled(step.target, resolved, 350);
         if (enabled.enabled === false) {
           return {
             ok: false,
@@ -539,7 +592,7 @@ export class ActionExecutor {
       try {
         // Wait for a frame captured right before the action so a stale frame
         // cannot make an unrelated screen update look like the action's effect.
-        beforeShot = await this.context.capture().snapshotAfter(Date.now() - 50, 900);
+        beforeShot = await this.context.capture().snapshotAfter(Date.now() - 400, 500);
       } catch (error) {
         beforeError = errorMessage(error);
       }
@@ -561,7 +614,7 @@ export class ActionExecutor {
       const text = step.text ?? '';
       if (scratchType) {
         await this.context.focusScratch();
-        if (!(await this.delayUnlessCancelled(120))) {
+        if (!(await this.delayUnlessCancelled(50))) {
           ok = false;
           failDetail = 'Cancelled by user.';
         }
@@ -582,7 +635,7 @@ export class ActionExecutor {
             ok = false;
             failDetail = failFromLast();
           }
-          if (ok && !(await this.delayUnlessCancelled(120))) {
+          if (ok && !(await this.delayUnlessCancelled(50))) {
             ok = false;
             failDetail = 'Cancelled by user.';
           }
@@ -744,6 +797,13 @@ export class ActionExecutor {
     detail += `. ${verificationResult.verified ? 'Verified' : 'Not verified'}: ${
       verificationResult.summary
     }.`;
+    this.context.log?.(
+      verificationResult.verified ? 'info' : 'warn',
+      'action',
+      `Verification ${verificationResult.verified ? 'passed' : 'failed'} for "${
+        step.label
+      }": ${verificationResult.summary}`
+    );
 
     return {
       ok: true,
@@ -769,10 +829,10 @@ export class ActionExecutor {
     const slowWaylandFrames =
       captureStateForVerify.platform === 'wayland' &&
       captureStateForVerify.backend === 'display-media';
-    const minimumVerifyTimeout = slowWaylandFrames ? 3500 : 1500;
+    const minimumVerifyTimeout = slowWaylandFrames ? 1600 : 900;
     const timeoutMs = Math.min(
-      6000,
-      Math.max(200, verification.timeoutMs ?? 1500, minimumVerifyTimeout)
+      3000,
+      Math.max(300, verification.timeoutMs ?? 1000, minimumVerifyTimeout)
     );
     const deadline = Date.now() + timeoutMs;
     let lastFrameSince = actionFinishedAt;
@@ -780,7 +840,7 @@ export class ActionExecutor {
       const remaining = Math.max(80, deadline - Date.now());
       const shot = await this.context
         .capture()
-        .snapshotAfter(lastFrameSince, Math.min(1200, remaining));
+        .snapshotAfter(lastFrameSince, Math.min(500, remaining));
       if (shot.timestamp > lastFrameSince) lastFrameSince = shot.timestamp;
       return shot;
     };
@@ -795,7 +855,7 @@ export class ActionExecutor {
       if (!beforeShot) return { verified: false, summary: 'no before screenshot' };
       const display = screen.getPrimaryDisplay().bounds;
       const region = resolved ? expandRect(resolved.bounds, 96) : null;
-      const threshold = region ? 0.012 : 0.004;
+      const threshold = region ? 0.005 : 0.002;
       let lastRatio = 0;
       let lastError = '';
       for (;;) {
@@ -814,7 +874,7 @@ export class ActionExecutor {
           lastError = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        if (!(await this.delayUnlessCancelled(120))) {
+        if (!(await this.delayUnlessCancelled(80))) {
           return { verified: false, summary: 'cancelled' };
         }
       }
@@ -858,7 +918,7 @@ export class ActionExecutor {
           lastNote = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        if (!(await this.delayUnlessCancelled(180))) {
+        if (!(await this.delayUnlessCancelled(150))) {
           return { verified: false, summary: 'cancelled' };
         }
       }
@@ -926,7 +986,7 @@ export class ActionExecutor {
           lastNote = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        if (!(await this.delayUnlessCancelled(160))) {
+        if (!(await this.delayUnlessCancelled(150))) {
           return { verified: false, summary: 'cancelled' };
         }
       }
@@ -956,7 +1016,7 @@ export class ActionExecutor {
           };
         }
         if (Date.now() >= deadline) break;
-        if (!(await this.delayUnlessCancelled(160))) {
+        if (!(await this.delayUnlessCancelled(100))) {
           return { verified: false, summary: 'cancelled' };
         }
       }
@@ -996,7 +1056,7 @@ export class ActionExecutor {
           lastNote = errorMessage(error);
         }
         if (Date.now() >= deadline) break;
-        if (!(await this.delayUnlessCancelled(160))) {
+        if (!(await this.delayUnlessCancelled(120))) {
           return { verified: false, summary: 'cancelled' };
         }
       }

@@ -119,7 +119,7 @@ async function currentSnapshot(options: ObserveOptions): Promise<{
   try {
     if (options.capture) {
       const shot = options.freshAfter
-        ? await options.capture.snapshotAfter(options.freshAfter, 1200)
+        ? await options.capture.snapshotAfter(options.freshAfter, 600)
         : await options.capture.snapshot();
       return { ok: true, shot };
     }
@@ -173,8 +173,8 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
 
   const budgets =
     profile === 'fast'
-      ? { timeBudgetMs: 800, maxNodes: 150, maxTargets: 60 }
-      : { timeBudgetMs: 2200, maxNodes: 280, maxTargets: 100 };
+      ? { timeBudgetMs: 650, maxNodes: 140, maxTargets: 60 }
+      : { timeBudgetMs: 1400, maxNodes: 260, maxTargets: 100 };
   const accessibilityPromise = observeAccessibility({
     excludePids: options.excludePids,
     // Lumen's own processes are excluded by PID; name-based exclusion would
@@ -230,80 +230,118 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     });
     const imageSize = shot.image.getSize();
     const activeTargets: ResolvedTarget[] = [];
-    if (
-      activeWindow &&
-      !activeIsOwn &&
-      activeWindow.bounds.width >= 8 &&
-      activeWindow.bounds.height >= 8
-    ) {
-      const cropRect = screenRectToImageRect(activeWindow.bounds, display, imageSize);
-      if (cropRect && cropRect.width * cropRect.height <= shot.width * shot.height * 0.7) {
-        const cropResult = await ocrCrop(shot.image, cropRect);
-        if (cropResult.status === 'ready') {
-          for (const target of cropResult.targets) {
-            const bounds = toScreen({
-              x: cropRect.x + target.bounds.x,
-              y: cropRect.y + target.bounds.y,
-              width: target.bounds.width,
-              height: target.bounds.height
-            });
-            if (bounds.width < 2 || bounds.height < 2) continue;
-            activeTargets.push({
-              ...target,
-              bounds,
-              app: activeWindow.app,
-              window: activeWindow.title,
-              pid: activeWindow.pid
-            });
-          }
-        } else if (cropResult.notice) {
-          ocrNotice = cropResult.notice;
-        }
+    const runActiveCrop = async (): Promise<void> => {
+      if (
+        !activeWindow ||
+        activeIsOwn ||
+        activeWindow.bounds.width < 8 ||
+        activeWindow.bounds.height < 8
+      ) {
+        return;
       }
-    }
+      const cropRect = screenRectToImageRect(activeWindow.bounds, display, imageSize);
+      if (!cropRect || cropRect.width * cropRect.height > shot.width * shot.height * 0.7) {
+        return;
+      }
+      const cropResult = await ocrCrop(shot.image, cropRect);
+      if (cropResult.status === 'ready') {
+        for (const target of cropResult.targets) {
+          const bounds = toScreen({
+            x: cropRect.x + target.bounds.x,
+            y: cropRect.y + target.bounds.y,
+            width: target.bounds.width,
+            height: target.bounds.height
+          });
+          if (bounds.width < 2 || bounds.height < 2) continue;
+          activeTargets.push({
+            ...target,
+            bounds,
+            app: activeWindow.app,
+            window: activeWindow.title,
+            pid: activeWindow.pid
+          });
+        }
+      } else if (cropResult.notice) {
+        ocrNotice = cropResult.notice;
+      }
+    };
 
-    let fullTargets: ResolvedTarget[] = [];
-    let fullResult = fullOcrInitial;
-    if (profile === 'full' && !fullResult) {
-      fullResult = await ocrImage(shot.image);
-    }
-    if (profile === 'full' && fullResult) {
+    const fullTargets: ResolvedTarget[] = [];
+    if (profile === 'full') {
+      let fullResult = fullOcrInitial;
+      if (!fullResult) fullResult = await ocrImage(shot.image);
       if (fullResult.notice) ocrNotice = fullResult.notice;
+      let activeAttributed = 0;
       for (const target of fullResult.targets) {
         const bounds = toScreen(target.bounds);
         if (bounds.width < 2 || bounds.height < 2) continue;
-        const attributed =
-          activeWindow && !activeIsOwn && centerInside(bounds, activeWindow.bounds)
-            ? {
-                ...target,
-                bounds,
-                app: activeWindow.app,
-                window: activeWindow.title,
-                pid: activeWindow.pid
-              }
-            : { ...target, bounds };
-        fullTargets.push(attributed);
-      }
-    } else if (profile === 'fast') {
-      const needsFullOcr =
-        accessibility.status !== 'ready' || activeTargets.length === 0 || !activeWindow;
-      if (needsFullOcr) {
-        const fullResult = await ocrImage(shot.image);
-        if (fullResult.notice) ocrNotice = fullResult.notice;
-        for (const target of fullResult.targets) {
-          const bounds = toScreen(target.bounds);
-          if (bounds.width < 2 || bounds.height < 2) continue;
+        if (activeWindow && !activeIsOwn && centerInside(bounds, activeWindow.bounds)) {
+          activeAttributed += 1;
+          fullTargets.push({
+            ...target,
+            bounds,
+            app: activeWindow.app,
+            window: activeWindow.title,
+            pid: activeWindow.pid
+          });
+        } else {
           fullTargets.push({ ...target, bounds });
         }
-        if (fullResult.status === 'unavailable') ocrStatus = 'unavailable';
+      }
+      if (fullResult.status === 'unavailable') ocrStatus = 'unavailable';
+      // Full-screen OCR already covers the active window; only run the slower
+      // crop pass when it found nothing inside that window.
+      if (activeAttributed < 2) await runActiveCrop();
+    } else {
+      const activeAxCount = (() => {
+        if (!activeWindow || activeIsOwn) return 0;
+        const win = activeWindow;
+        return accessibilityTargets.filter(
+          (target) =>
+            (win.pid !== null && target.pid === win.pid) ||
+            (win.app && normalizeText(target.app ?? '') === normalizeText(win.app))
+        ).length;
+      })();
+      const hintLabel = normalizeText(
+        options.targetHint?.label?.trim() || options.targetHint?.text?.trim() || ''
+      );
+      const hintMatched =
+        !hintLabel ||
+        [...accessibilityTargets, ...(options.extraTargets ?? [])].some((target) => {
+          const got = normalizeText(
+            [target.label, target.text].filter(Boolean).join(' ')
+          );
+          return (
+            Boolean(got) &&
+            (got === hintLabel || got.includes(hintLabel) || hintLabel.includes(got))
+          );
+        });
+      const accessibilitySufficient =
+        accessibility.status === 'ready' &&
+        hintMatched &&
+        (activeAxCount >= 2 || (activeIsOwn && accessibilityTargets.length > 0));
+      if (!accessibilitySufficient) {
+        if (!activeIsOwn) await runActiveCrop();
+        const needsFullOcr =
+          accessibility.status !== 'ready' ||
+          activeTargets.length === 0 ||
+          !activeWindow ||
+          activeIsOwn;
+        if (needsFullOcr) {
+          const fullResult = await ocrImage(shot.image);
+          if (fullResult.notice) ocrNotice = fullResult.notice;
+          for (const target of fullResult.targets) {
+            const bounds = toScreen(target.bounds);
+            if (bounds.width < 2 || bounds.height < 2) continue;
+            fullTargets.push({ ...target, bounds });
+          }
+          if (fullResult.status === 'unavailable') ocrStatus = 'unavailable';
+        }
       }
     }
-
     ocrTargets = [...activeTargets, ...fullTargets];
     if (ocrTargets.length > 0) ocrStatus = 'ready';
-    else if (ocrStatus !== 'unavailable') {
-      ocrStatus = fullOcrInitial?.status === 'unavailable' ? 'unavailable' : 'empty';
-    }
+    else if (ocrStatus !== 'unavailable') ocrStatus = 'empty';
   }
 
   if (ocrNotice) notices.push(ocrNotice);

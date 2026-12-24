@@ -369,7 +369,7 @@ export default function App() {
     for (;;) {
       if (currentScratchValue().includes(want)) return true;
       if (Date.now() >= deadline) return false;
-      await wait(100);
+      await wait(50);
     }
   };
 
@@ -411,14 +411,14 @@ export default function App() {
         addLog('info', 'Fixture driver simulated typing in the scratch field.');
       }
       const verification = step.verification;
-      if (
-        verification?.kind === 'targetText' &&
-        isScratchTarget(verification.target ?? step.target)
-      ) {
-        const expectedText = (verification.text ?? expected).trim();
+      const verificationText =
+        verification?.kind === 'targetText' && verification.text?.trim()
+          ? verification.text.trim()
+          : expected.trim();
+      if (verificationText) {
         const verified = await waitForScratchText(
-          expectedText,
-          verification.timeoutMs ?? 2000
+          verificationText,
+          verification?.timeoutMs ?? 1500
         );
         const baseDetail = result.detail
           .replace(/\s*Verification runs in the scratch field\.?$/i, '')
@@ -428,7 +428,7 @@ export default function App() {
           verified,
           detail: `${baseDetail}. ${verified ? 'Verified' : 'Not verified'}: scratch field ${
             verified ? 'shows' : 'did not show'
-          } "${truncate(expectedText, 48)}".`
+          } "${truncate(verificationText, 48)}".`
         };
       }
     }
@@ -504,7 +504,7 @@ export default function App() {
         ) {
           try {
             await window.lumen.focusTargetWindow(step.target);
-            await wait(120);
+            await wait(30);
           } catch (error) {
             addLog('warn', `Could not focus the highlight window: ${errorMessage(error)}`);
           }
@@ -637,7 +637,7 @@ export default function App() {
       } else if (step.verification) {
         addLog('info', `Verify: ${describeVerification(step.verification)}.`);
       }
-      await wait(120);
+      await wait(25);
       if (stoppedRef.current) return;
       let outcome = await handleStep(step, effectiveMode);
       const retryCounts: Partial<Record<FailureKind, number>> = {};
@@ -667,7 +667,7 @@ export default function App() {
             140
           )}`
         );
-        await wait(300 * attemptNumber);
+        await wait(120 * attemptNumber);
         if (stoppedRef.current) return;
         outcome = await handleStep(step, effectiveMode);
       }
@@ -697,7 +697,7 @@ export default function App() {
         detail: outcome.detail ?? 'completed'
       });
       dispatch({ type: 'STEP_COMPLETE' });
-      await wait(140);
+      await wait(40);
       const afterPerception = await window.lumen.perceptionState().catch(() => null);
       if (afterPerception) perceptionBaselineRef.current = afterPerception.changeSequence;
     }

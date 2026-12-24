@@ -3,7 +3,7 @@ import type { Plan, ReplanContext, StepKind } from './types';
 export const MAX_REPLANS = 4;
 export const MAX_REPLAN_STEPS = 6;
 export const MAX_TOTAL_STEPS = 30;
-export const MAX_RESOLUTION_RETRIES = 3;
+export const MAX_RESOLUTION_RETRIES = 2;
 export const MAX_ACTION_RETRIES = 2;
 export const MAX_VERIFICATION_RETRIES = 1;
 

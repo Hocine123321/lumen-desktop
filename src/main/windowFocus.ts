@@ -19,7 +19,7 @@ export interface FocusWindowResult {
   detail: string;
 }
 
-const MAX_X11_CANDIDATES = 16;
+const MAX_X11_CANDIDATES = 10;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,7 +123,7 @@ async function collectX11Candidates(
   };
   for (const args of searches) {
     await addSearchResults(args);
-    if (ids.length >= MAX_X11_CANDIDATES) break;
+    if (ids.length > 0) break;
   }
   const fallbackSearch = async (): Promise<void> => {
     await addSearchResults(['search', '--onlyvisible', '--name', '.']);
@@ -179,7 +179,7 @@ async function focusX11Window(
     } catch {
       // Raising is best effort when it is already the active window.
     }
-    await delay(80);
+    await delay(30);
     return { ok: true, detail: 'already focused' };
   }
   const candidates = await collectX11Candidates(target, ownPids);
@@ -206,7 +206,7 @@ async function focusX11Window(
       activated = false;
     }
   }
-  await delay(140);
+  await delay(60);
   let active = await getActiveWindow().catch(() => null);
   const matches = (window: DesktopWindow | null): boolean =>
     Boolean(
@@ -221,7 +221,7 @@ async function focusX11Window(
     } catch {
       // Activation was already attempted; report what actually happened below.
     }
-    await delay(140);
+    await delay(60);
     active = await getActiveWindow().catch(() => null);
   }
   if (active && !matches(active) && !activated) {
@@ -282,7 +282,7 @@ async function focusWaylandWindow(
   if (!accepted) {
     return { ok: false, detail: `Could not focus "${best.title}" through sway.` };
   }
-  await delay(140);
+  await delay(60);
   const refreshed = await getSwayWindows(true).catch(() => []);
   const nowFocused = refreshed.find((window) => window.focused);
   if (nowFocused && String(nowFocused.id) !== best.id) {

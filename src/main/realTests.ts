@@ -282,7 +282,7 @@ export async function runRealTest(
       const token = realTestToken('lumen test');
       details.push(`Text to type: "${token}"`);
       await ctx.showView('session');
-      await ctx.sleep(350);
+      await ctx.sleep(150);
       await ctx.clearScratch();
       const plan = await planForTest(
         testId,
@@ -324,7 +324,7 @@ export async function runRealTest(
 
     if (testId === 'click-target') {
       await ctx.showView('tests');
-      await ctx.sleep(200);
+      await ctx.sleep(100);
       await ctx.prepareTestsPage();
       const before = await ctx.readClickTarget();
       if (!before.bounds) {
@@ -357,7 +357,7 @@ export async function runRealTest(
       // The observation may briefly hide Lumen on X11; bring the Tests page
       // back to the front and refresh the button bounds before clicking.
       await ctx.prepareTestsPage();
-      await ctx.sleep(250);
+      await ctx.sleep(100);
       const ready = await ctx.readClickTarget();
       if (!ready.bounds) {
         throw new RealTestFailure('The Click target button disappeared before the click.');
@@ -405,7 +405,7 @@ export async function runRealTest(
     }
     try {
       details.push(`Dialog helper: ${dialog.tool ?? 'unknown'}`);
-      await ctx.sleep(900);
+      await ctx.sleep(600);
       const plan = await planForTest(
         testId,
         realTestExternalPrompt(title),

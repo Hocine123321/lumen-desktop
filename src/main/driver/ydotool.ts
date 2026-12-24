@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { access } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type { DriverAction, DriverResult } from '../../shared/types';
 import type { ComputerDriver } from './types';
@@ -149,19 +148,14 @@ export class YdotoolDriver implements ComputerDriver {
   async isAvailable(): Promise<boolean> {
     try {
       await execFileAsync('ydotool', ['--version'], { timeout: 2000 });
+      return true;
     } catch {
       try {
         await execFileAsync('ydotool', ['--help'], { timeout: 2000 });
+        return true;
       } catch {
         return false;
       }
-    }
-    try {
-      await access(socketPath());
-      await access('/dev/uinput');
-      return true;
-    } catch {
-      return false;
     }
   }
 

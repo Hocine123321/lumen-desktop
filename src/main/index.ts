@@ -207,16 +207,35 @@ function applyEnvOverrides(settings: Settings): Settings {
   return settings;
 }
 
+let driverCache: { key: string; driver: ComputerDriver; at: number } | null = null;
+
 async function resolveDriver(requested: Settings['driver']): Promise<ComputerDriver> {
   const forceFixture = process.env.LUMEN_DRIVER === 'fixture';
   if (forceFixture) return fixtureDriver;
   if (requested === 'fixture') return fixtureDriver;
   const platform = detectPlatformSession();
+  const cacheKey = `${requested}|${platform}|${process.env.DISPLAY ?? ''}|${
+    process.env.WAYLAND_DISPLAY ?? ''
+  }|${process.env.YDOTOOL_SOCKET ?? ''}`;
+  if (driverCache && driverCache.key === cacheKey && Date.now() - driverCache.at < 30_000) {
+    return driverCache.driver;
+  }
+  let resolved: ComputerDriver = fixtureDriver;
   const wantYdotool = requested === 'ydotool' || (requested === 'auto' && platform === 'wayland');
-  if (wantYdotool && (await ydotoolDriver.isAvailable())) return ydotoolDriver;
-  const wantXdotool = requested === 'xdotool' || requested === 'auto';
-  if (wantXdotool && (await xdotoolDriver.isAvailable())) return xdotoolDriver;
-  return fixtureDriver;
+  if (wantYdotool && (await ydotoolDriver.isAvailable())) resolved = ydotoolDriver;
+  else {
+    const wantXdotool = requested === 'xdotool' || requested === 'auto';
+    if (wantXdotool && (await xdotoolDriver.isAvailable())) resolved = xdotoolDriver;
+  }
+  if (resolved.name === 'fixture' && requested !== 'fixture') {
+    diag(
+      'warn',
+      'driver',
+      'No real input driver is available (xdotool or ydotool); actions will be simulated by the fixture driver.'
+    );
+  }
+  driverCache = { key: cacheKey, driver: resolved, at: Date.now() };
+  return resolved;
 }
 
 async function resolveOwnWindowBounds(): Promise<Rect | null> {
@@ -263,6 +282,7 @@ async function observeForApp(options: {
   profile?: 'full' | 'fast';
   targetHint?: SemanticTarget | null;
 } = {}): Promise<DesktopObservation> {
+  const observeStarted = Date.now();
   const fixture = isFixtureCapture();
   const profile = options.profile ?? 'full';
   const platform = detectPlatformSession();
@@ -284,7 +304,7 @@ async function observeForApp(options: {
         invalidateObservationCache();
         mainWindow.hide();
         temporarilyHidden = true;
-        await delay(220);
+        await delay(100);
       } catch {
         temporarilyHidden = false;
       }
@@ -326,7 +346,7 @@ async function observeForApp(options: {
       'observe',
       `Observed ${activeLabel}: ${observation.targets.length} targets (${accessibilityCount} accessibility, ${
         observation.targets.length - accessibilityCount
-      } OCR); accessibility ${observation.accessibility}, OCR ${observation.ocr}.`,
+      } OCR); accessibility ${observation.accessibility}, OCR ${observation.ocr}; ${Date.now() - observeStarted}ms.`,
       observation.notice ? `notice: ${observation.notice}` : undefined
     );
     if (observation.notice) diag('warn', 'observe', `Observation note: ${observation.notice}`);
@@ -374,7 +394,8 @@ const actionExecutor = new ActionExecutor({
   focusWindow: focusWindowForApp,
   focusLastExternalWindow: focusLastExternalWindowForApp,
   scratchTarget: scratchTargetForApp,
-  capture: () => captureAccess
+  capture: () => captureAccess,
+  log: (level, category, message, data) => diag(level, category, message, data)
 });
 
 function updateTargetPath(): string | null {
@@ -404,7 +425,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 600,
     show: false,
     title: 'Lumen',
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#0f1413',
     webPreferences: {
       preload: preloadPath(),
       contextIsolation: true,
@@ -474,7 +495,7 @@ async function focusScratch(): Promise<void> {
   mainWindow.focus();
   mainWindow.webContents.focus();
   mainWindow.webContents.send('focus-scratch');
-  await delay(250);
+  await delay(80);
 }
 
 async function revealMainWindow(): Promise<void> {
@@ -579,8 +600,8 @@ async function readClickTargetState(): Promise<{ count: number; bounds: Rect | n
 
 async function prepareTestsPage(): Promise<void> {
   await dispatchView('tests');
-  await delay(200);
-  const deadline = Date.now() + 1800;
+  await delay(100);
+  const deadline = Date.now() + 1200;
   while (Date.now() < deadline) {
     const rect = await runInRenderer<{ width: number; height: number } | null>(
       `(() => {
@@ -592,10 +613,10 @@ async function prepareTestsPage(): Promise<void> {
       null
     );
     if (rect && rect.width > 4 && rect.height > 4) break;
-    await delay(120);
+    await delay(60);
   }
   await revealMainWindow();
-  await delay(200);
+  await delay(100);
 }
 
 async function ensureCaptureStarted(): Promise<void> {
@@ -932,6 +953,7 @@ function registerIpc(): void {
 
   ipcMain.handle('action:execute', async (_event, input: unknown) => {
     const step = planStepSchema.parse(input);
+    const actionStarted = Date.now();
     diag(
       'info',
       'action',
@@ -940,12 +962,13 @@ function registerIpc(): void {
     );
     try {
       const result = await actionExecutor.execute(step);
+      const elapsed = Date.now() - actionStarted;
       diag(
         result.ok ? (result.verified ? 'info' : 'warn') : 'error',
         'action',
         `${step.kind} "${truncate(step.label, 80)}" ${
           result.ok ? (result.verified ? 'verified' : 'unverified') : 'failed'
-        }: ${result.detail}`,
+        } in ${elapsed}ms: ${result.detail}`,
         result.target
           ? `at ${result.target.bounds.x},${result.target.bounds.y} ${result.target.bounds.width}×${result.target.bounds.height} (${result.driver})`
           : `driver: ${result.driver}`
@@ -1186,11 +1209,11 @@ function registerIpc(): void {
         driverName: async () => (await resolveDriver(currentSettings.driver)).name,
         showView: async (view) => {
           await dispatchView(view);
-          await delay(250);
+          await delay(150);
         },
         focusApp: async () => {
           await revealMainWindow();
-          await delay(200);
+          await delay(120);
         },
         prepareTestsPage,
         clearScratch: clearScratchField,

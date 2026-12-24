@@ -146,8 +146,8 @@ export async function ocrImage(image: Electron.NativeImage): Promise<OcrResult> 
   const file = path.join(tmpdir(), `lumen-ocr-${randomUUID()}.png`);
   try {
     const originalSize = image.getSize();
-    const upscale =
-      originalSize.width <= 1920 && originalSize.height <= 1200 ? 1.6 : 1;
+    const pixels = originalSize.width * originalSize.height;
+    const upscale = pixels > 0 && pixels <= 1_400_000 ? 1.35 : 1;
     const prepared =
       upscale > 1
         ? image.resize({
@@ -163,7 +163,7 @@ export async function ocrImage(image: Electron.NativeImage): Promise<OcrResult> 
     const { stdout } = await execFileAsync(
       'tesseract',
       [file, 'stdout', '--psm', '11', 'tsv'],
-      { timeout: 12000, maxBuffer: 8 * 1024 * 1024 }
+      { timeout: 8000, maxBuffer: 8 * 1024 * 1024 }
     );
     let targets = parseOcrTsv(String(stdout));
     if (scaleX !== 1 || scaleY !== 1) {

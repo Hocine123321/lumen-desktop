@@ -215,7 +215,7 @@ async function readStringProperty(
       'Get',
       'ss',
       [iface, property],
-      700
+      400
     );
     const value = body[0];
     if (value && typeof value === 'object' && 'value' in value) {
@@ -241,7 +241,7 @@ async function readApplicationPid(
       'Get',
       'ss',
       [APPLICATION, 'Id'],
-      700
+      400
     );
     const variant = body[0];
     const raw =
@@ -257,7 +257,7 @@ async function readApplicationPid(
 
 async function readRoleName(bus: MessageBus, destination: string, path: string): Promise<string> {
   try {
-    const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetRoleName', '', [], 700);
+    const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetRoleName', '', [], 400);
     return typeof body[0] === 'string' ? body[0].trim() : '';
   } catch {
     return '';
@@ -266,7 +266,7 @@ async function readRoleName(bus: MessageBus, destination: string, path: string):
 
 async function readStates(bus: MessageBus, destination: string, path: string): Promise<number[]> {
   try {
-    const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetState', '', [], 700);
+    const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetState', '', [], 400);
     const words = Array.isArray(body[0])
       ? body[0].filter((word): word is number => typeof word === 'number')
       : [];
@@ -278,7 +278,7 @@ async function readStates(bus: MessageBus, destination: string, path: string): P
 
 async function readExtents(bus: MessageBus, destination: string, path: string): Promise<Rect | null> {
   try {
-    const body = await dbusCall(bus, destination, path, COMPONENT, 'GetExtents', 'u', [0], 700);
+    const body = await dbusCall(bus, destination, path, COMPONENT, 'GetExtents', 'u', [0], 400);
     return parseExtents(body);
   } catch {
     return null;
@@ -291,7 +291,7 @@ async function readChildren(
   path: string
 ): Promise<Array<[string, string]>> {
   try {
-    const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetChildren', '', [], 700);
+    const body = await dbusCall(bus, destination, path, ACCESSIBLE, 'GetChildren', '', [], 400);
     return parseChildren(body[0]);
   } catch {
     return [];
