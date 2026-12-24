@@ -278,6 +278,19 @@ async function ownWindowIsActive(ownPids: Set<number>): Promise<boolean> {
   return false;
 }
 
+function ownWindowTitles(): string[] {
+  const titles = new Set<string>(['Lumen', 'Lumen — desktop control', 'Lumen capture worker']);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      const current = mainWindow.getTitle();
+      if (current) titles.add(current);
+    } catch {
+      // Ignore a closing window.
+    }
+  }
+  return [...titles];
+}
+
 async function observeForApp(options: {
   profile?: 'full' | 'fast';
   targetHint?: SemanticTarget | null;
@@ -324,7 +337,8 @@ async function observeForApp(options: {
       profile: options.profile,
       targetHint: options.targetHint ?? null,
       freshAfter: temporarilyHidden ? hiddenAt : undefined,
-      extraTargets: syntheticTargets
+      extraTargets: syntheticTargets,
+      excludeWindowTitles: ownWindowTitles()
     });
     if (
       observation.activeWindow &&

@@ -10,14 +10,61 @@ permissions:
   contents: write
   id-token: write
   attestations: write
+  actions: read
 
 concurrency:
   group: lumen-release
   cancel-in-progress: false
 
 jobs:
+  wait-for-ci:
+    name: Wait for CI on this commit
+    if: github.repository == 'Hocine123321/lumen-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Wait for the CI workflow on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "branch" ]; then
+            echo "Tag release; no CI wait needed."
+            exit 0
+          fi
+          message="$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.message')"
+          case "$message" in
+            *"[skip release]"*|"Publish stable channel "*|"Publish beta channel "*)
+              echo "Release is skipped for this commit; not waiting for CI."
+              exit 0
+              ;;
+          esac
+          for attempt in $(seq 1 80); do
+            line="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" --limit 1 --json status,conclusion --jq '.[0] // {} | "\(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
+            status="${line%% *}"
+            conclusion="${line#* }"
+            if [ -z "$line" ]; then
+              status=""
+              conclusion=""
+            fi
+            echo "CI attempt $attempt: status=${status:-pending} conclusion=${conclusion:-none}"
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed for $SHA."
+                exit 0
+              fi
+              echo "CI finished with conclusion '$conclusion'; refusing to release." >&2
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for CI on $SHA." >&2
+          exit 1
+
   release:
     name: Build and publish signed Linux release
+    needs: wait-for-ci
     if: github.repository == 'Hocine123321/lumen-desktop'
     runs-on: ubuntu-latest
     timeout-minutes: 35

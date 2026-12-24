@@ -88,6 +88,7 @@ export default function RealTestsPanel({
 }: RealTestsPanelProps) {
   const [plannerValue, setPlannerValue] = useState('');
   const plannerTouched = useRef(false);
+  const hiddenRef = useRef(hidden);
   const [results, setResults] = useState<Partial<Record<RealTestId, RealTestResult>>>({});
   const [activeTest, setActiveTest] = useState<RealTestId | null>(null);
   const [runningAll, setRunningAll] = useState(false);
@@ -173,6 +174,7 @@ export default function RealTestsPanel({
   useEffect(() => {
     void refreshLogs();
     const unsubscribe = window.lumen.onLogEntry((entry) => {
+      if (hiddenRef.current) return;
       setEntries((previous) => {
         if (previous.some((item) => item.id === entry.id)) return previous;
         return [entry, ...previous].slice(0, 1500);
@@ -180,6 +182,12 @@ export default function RealTestsPanel({
     });
     return unsubscribe;
   }, [refreshLogs]);
+
+  useEffect(() => {
+    const wasHidden = hiddenRef.current;
+    hiddenRef.current = hidden;
+    if (wasHidden && !hidden) void refreshLogs();
+  }, [hidden, refreshLogs]);
 
   const categories = useMemo(
     () => Array.from(new Set(entries.map((entry) => entry.category))).sort(),

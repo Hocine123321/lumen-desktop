@@ -120,3 +120,22 @@ export function describeAction(step: PlanStep): string {
       return 'perform the step';
   }
 }
+
+export function matchesOwnWindowTitle(
+  value: string | undefined,
+  ownTitles: readonly string[]
+): boolean {
+  if (!value || ownTitles.length === 0) return false;
+  const got = normalizeText(value);
+  if (!got) return false;
+  return ownTitles.some((title) => normalizeText(title) === got);
+}
+
+export function isOwnWindowTarget(
+  target: ResolvedTarget,
+  ownTitles: readonly string[]
+): boolean {
+  if (matchesOwnWindowTitle(target.window, ownTitles)) return true;
+  if (target.role === 'window' && matchesOwnWindowTitle(target.label, ownTitles)) return true;
+  return false;
+}

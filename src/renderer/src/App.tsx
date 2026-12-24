@@ -661,9 +661,10 @@ export default function App() {
         retryCounts[failureKind] = retryIndex + 1;
         totalStepsRef.current += 1;
         const attemptNumber = retryCounts[failureKind] ?? 1;
+        const retryLimit = failureKind === 'resolution' ? 1 : MAX_ACTION_RETRIES;
         addLog(
           'warn',
-          `Retrying "${truncate(step.label, 60)}" (${attemptNumber}/${MAX_ACTION_RETRIES}): ${truncate(
+          `Retrying "${truncate(step.label, 60)}" (${attemptNumber}/${retryLimit}): ${truncate(
             outcome.failure ?? 'step failed',
             140
           )}`

@@ -30,7 +30,7 @@ describe('control loop policy', () => {
     expect(decideAfterFailure({ kind: 'verification', executed: true, budget: { replans: MAX_REPLANS, totalSteps: 2 } })).toBe('error');
   });
 
-  it('retries transient step failures without repeating risky actions', () => {
+  it('retries transient failures without repeating executed actions', () => {
     expect(
       shouldRetryStep({
         kind: 'resolution',
@@ -84,7 +84,7 @@ describe('control loop policy', () => {
         requiresApproval: false,
         actionKind: 'click'
       })
-    ).toBe(true);
+    ).toBe(false);
     expect(
       shouldRetryStep({
         kind: 'fatal',

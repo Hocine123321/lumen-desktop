@@ -3,7 +3,9 @@ import {
   describeAction,
   describeTarget,
   describeVerification,
+  isOwnWindowTarget,
   isScratchTarget,
+  matchesOwnWindowTitle,
   normalizeText,
   sourceLabel,
   truncate
@@ -50,5 +52,56 @@ describe('shared target helpers', () => {
     expect(sourceLabel('accessibility')).toBe('accessibility');
     expect(sourceLabel('vision')).toBe('vision');
     expect(truncate('abcdef', 5)).toBe('ab...');
+  });
+
+  it('recognizes Lumen own window titles without hiding similar app windows', () => {
+    const ownTitles = ['Lumen', 'Lumen — desktop control', 'Lumen capture worker'];
+    expect(matchesOwnWindowTitle('Lumen — desktop control', ownTitles)).toBe(true);
+    expect(matchesOwnWindowTitle('lumen capture worker', ownTitles)).toBe(true);
+    expect(matchesOwnWindowTitle('Lumen', ownTitles)).toBe(true);
+    expect(matchesOwnWindowTitle('Lumen Wayland target', ownTitles)).toBe(false);
+    expect(matchesOwnWindowTitle('Lumen AT-SPI target', ownTitles)).toBe(false);
+    expect(matchesOwnWindowTitle(undefined, ownTitles)).toBe(false);
+    const bounds = { x: 0, y: 0, width: 100, height: 40 };
+    expect(
+      isOwnWindowTarget(
+        {
+          role: 'button',
+          label: 'Session',
+          app: 'Lumen',
+          window: 'Lumen — desktop control',
+          bounds,
+          source: 'accessibility',
+          confidence: 0.9
+        },
+        ownTitles
+      )
+    ).toBe(true);
+    expect(
+      isOwnWindowTarget(
+        {
+          role: 'window',
+          label: 'Lumen capture worker',
+          bounds,
+          source: 'accessibility',
+          confidence: 0.9
+        },
+        ownTitles
+      )
+    ).toBe(true);
+    expect(
+      isOwnWindowTarget(
+        {
+          role: 'button',
+          label: 'OK',
+          app: 'lumen-wayland-target',
+          window: 'Lumen Wayland target',
+          bounds,
+          source: 'accessibility',
+          confidence: 0.9
+        },
+        ownTitles
+      )
+    ).toBe(false);
   });
 });

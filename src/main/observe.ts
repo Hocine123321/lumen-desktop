@@ -6,7 +6,7 @@ import type {
   ResolvedTarget,
   SemanticTarget
 } from '../shared/types';
-import { truncate, normalizeText } from '../shared/targets';
+import { truncate, normalizeText, isOwnWindowTarget, matchesOwnWindowTitle } from '../shared/targets';
 import { buildUiGraph } from '../shared/uiGraph';
 import { alignWaylandTargets } from '../shared/wayland';
 import { observeAccessibility } from './accessibility';
@@ -39,6 +39,7 @@ export interface ObserveOptions {
   targetHint?: SemanticTarget | null;
   freshAfter?: number;
   extraTargets?: ResolvedTarget[];
+  excludeWindowTitles?: string[];
 }
 
 export function scratchResolvedTarget(bounds: Rect): ResolvedTarget {
@@ -170,6 +171,16 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     activePromise,
     shotPromise
   ]);
+  const ownPids = new Set(options.excludePids ?? []);
+  const ownTitles = options.excludeWindowTitles ?? [];
+  let compositorWindow = activeWindowFromCompositor;
+  if (
+    compositorWindow &&
+    ((compositorWindow.pid !== null && ownPids.has(compositorWindow.pid)) ||
+      matchesOwnWindowTitle(compositorWindow.title, ownTitles))
+  ) {
+    compositorWindow = null;
+  }
 
   const budgets =
     profile === 'fast'
@@ -180,7 +191,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     // Lumen's own processes are excluded by PID; name-based exclusion would
     // also hide unrelated Electron apps whose AT-SPI application name is "electron".
     excludeApps: [],
-    activePid: activeWindowFromCompositor?.pid ?? null,
+    activePid: compositorWindow?.pid ?? null,
     timeBudgetMs: budgets.timeBudgetMs,
     maxNodes: budgets.maxNodes,
     maxTargets: budgets.maxTargets
@@ -191,19 +202,25 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       : Promise.resolve<null>(null);
   const [accessibility, fullOcrInitial] = await Promise.all([accessibilityPromise, fullOcrPromise]);
   const accessedActiveWindow = accessibility.activeWindow ?? null;
-  const activeWindow = (activeWindowFromCompositor ?? accessedActiveWindow) as DesktopWindow | null;
-  const ownPids = new Set(options.excludePids ?? []);
+  let activeWindow = (compositorWindow ?? accessedActiveWindow) as DesktopWindow | null;
   const activeIsOwn = Boolean(
     activeWindow &&
       ((activeWindow.pid !== null && ownPids.has(activeWindow.pid)) ||
-        normalizeText(activeWindow.app ?? '') === 'lumen')
+        normalizeText(activeWindow.app ?? '') === 'lumen' ||
+        matchesOwnWindowTitle(activeWindow.title, ownTitles))
   );
+  if (activeIsOwn) activeWindow = null;
   let accessibilityTargets = accessibility.targets;
   if (platform === 'wayland' && accessibilityTargets.length > 0) {
     const swayWindows = await getSwayWindows().catch(() => []);
     if (swayWindows.length > 0) {
       accessibilityTargets = alignWaylandTargets(accessibilityTargets, swayWindows);
     }
+  }
+  if (ownTitles.length > 0) {
+    accessibilityTargets = accessibilityTargets.filter(
+      (target) => !isOwnWindowTarget(target, ownTitles)
+    );
   }
 
   const notices: string[] = [];
@@ -217,6 +234,16 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   let ocrTargets: ResolvedTarget[] = [];
   let ocrStatus: DesktopObservation['ocr'] = shotOutcome.ok ? 'empty' : 'unavailable';
   let ocrNotice: string | undefined;
+  const maskOwnOcrTargets = (targets: ResolvedTarget[]): ResolvedTarget[] => {
+    const own = options.excludeRect;
+    if (!own) return targets;
+    const win = activeWindow;
+    return targets.filter((target) => {
+      if (!centerInside(target.bounds, own)) return true;
+      if (activeIsOwn) return false;
+      return win !== null && centerInside(target.bounds, win.bounds);
+    });
+  };
 
   if (shotOutcome.ok) {
     const shot = shotOutcome.shot;
@@ -231,15 +258,11 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     const imageSize = shot.image.getSize();
     const activeTargets: ResolvedTarget[] = [];
     const runActiveCrop = async (): Promise<void> => {
-      if (
-        !activeWindow ||
-        activeIsOwn ||
-        activeWindow.bounds.width < 8 ||
-        activeWindow.bounds.height < 8
-      ) {
+      const win = activeWindow;
+      if (!win || activeIsOwn || win.bounds.width < 8 || win.bounds.height < 8) {
         return;
       }
-      const cropRect = screenRectToImageRect(activeWindow.bounds, display, imageSize);
+      const cropRect = screenRectToImageRect(win.bounds, display, imageSize);
       if (!cropRect || cropRect.width * cropRect.height > shot.width * shot.height * 0.7) {
         return;
       }
@@ -256,9 +279,9 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
           activeTargets.push({
             ...target,
             bounds,
-            app: activeWindow.app,
-            window: activeWindow.title,
-            pid: activeWindow.pid
+            app: win.app,
+            window: win.title,
+            pid: win.pid
           });
         }
       } else if (cropResult.notice) {
@@ -339,7 +362,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
         }
       }
     }
-    ocrTargets = [...activeTargets, ...fullTargets];
+    ocrTargets = maskOwnOcrTargets([...activeTargets, ...fullTargets]);
     if (ocrTargets.length > 0) ocrStatus = 'ready';
     else if (ocrStatus !== 'unavailable') ocrStatus = 'empty';
   }
@@ -353,11 +376,11 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       ocr: ocrTargets,
       activeWindow,
       scratch,
-      // Mask OCR text inside Lumen's own window only while Lumen is on top.
-      // Accessibility targets from other apps are kept even when they overlap
-      // Lumen's bounds, and the window focus step brings them forward before
-      // acting.
-      excludeRect: activeIsOwn ? options.excludeRect ?? null : null,
+      // OCR targets inside Lumen's own window were already filtered out above
+      // based on which window is actually on top. Accessibility targets from
+      // other apps are kept even when they overlap Lumen's bounds, and the
+      // window focus step brings them forward before acting.
+      excludeRect: null,
       display
     }),
     ...(options.extraTargets ?? []).map((target) => ({

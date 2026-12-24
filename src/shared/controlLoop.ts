@@ -5,7 +5,6 @@ export const MAX_REPLAN_STEPS = 6;
 export const MAX_TOTAL_STEPS = 30;
 export const MAX_RESOLUTION_RETRIES = 2;
 export const MAX_ACTION_RETRIES = 2;
-export const MAX_VERIFICATION_RETRIES = 1;
 
 export interface LoopBudget {
   replans: number;
@@ -46,18 +45,15 @@ export interface StepRetryInput {
 /**
  * Bounded per-step retries before spending a replan. Resolution already
  * re-observes inside the resolver, so it gets one outer retry; transient driver
- * failures get two. Verification retries only repeat low-risk actions, and
- * never repeat a send/delete that already ran.
+ * failures get two. Verification failures never repeat an executed action:
+ * clicking or typing again can duplicate or undo the effect, so the control
+ * loop replans from a fresh observation instead.
  */
 export function shouldRetryStep(input: StepRetryInput): boolean {
   if (input.kind === 'fatal') return false;
   if (input.kind === 'resolution') return input.retryIndex < 1;
   if (input.kind === 'driver') return input.retryIndex < MAX_ACTION_RETRIES;
-  if (input.kind === 'verification') {
-    if (!input.executed || input.requiresApproval) return false;
-    if (input.actionKind === 'send' || input.actionKind === 'delete') return false;
-    return input.retryIndex < MAX_VERIFICATION_RETRIES;
-  }
+  if (input.kind === 'verification') return false;
   return false;
 }
 
