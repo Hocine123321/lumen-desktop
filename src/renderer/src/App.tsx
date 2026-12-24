@@ -145,7 +145,21 @@ type VoiceUiStatus =
 
 type AppView = 'session' | 'settings' | 'tests';
 
+type AppMode = 'product' | 'lab';
+
 const VIEW_TAB_ORDER: AppView[] = ['session', 'settings', 'tests'];
+
+const APP_MODE_STORAGE_KEY = 'lumen.appMode';
+
+function readStoredAppMode(): AppMode {
+  try {
+    const stored = window.localStorage.getItem(APP_MODE_STORAGE_KEY);
+    if (stored === 'lab' || stored === 'product') return stored;
+  } catch {
+    // Storage may be unavailable; fall back to the polished product mode.
+  }
+  return 'product';
+}
 
 const VOICE_STATUS_LABELS: Record<VoiceUiStatus, string> = {
   idle: 'Idle',
@@ -268,6 +282,7 @@ export default function App() {
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showOpencodeKey, setShowOpencodeKey] = useState(false);
   const [view, setView] = useState<AppView>('session');
+  const [appMode, setAppMode] = useState<AppMode>(readStoredAppMode);
   const [settingsTab, setSettingsTab] = useState<'providers' | 'updates'>('providers');
 
   const [captureFrame, setCaptureFrame] = useState<CaptureFrame | null>(null);
@@ -346,6 +361,16 @@ export default function App() {
     void window.lumen
       .logFromRenderer(level, 'renderer', message)
       .catch(() => undefined);
+  };
+
+  const switchAppMode = (next: AppMode): void => {
+    setAppMode(next);
+    try {
+      window.localStorage.setItem(APP_MODE_STORAGE_KEY, next);
+    } catch {
+      // Storage may be unavailable; the mode still applies for this session.
+    }
+    if (next !== 'lab' && view === 'tests') setView('session');
   };
 
   const updateScratch = (value: string): void => {
@@ -445,18 +470,14 @@ export default function App() {
     if (provider === 'gemini') {
       addLog(
         'info',
-        replan
-          ? 'Replanning with Gemini 4 Neon (text-only)…'
-          : 'Planning with Gemini 4 Neon (text-only)…'
+        replan ? 'Replanning with Gemini 4 Neon…' : 'Planning with Gemini 4 Neon…'
       );
       return window.lumen.planWithGemini(promptText, observed, replan);
     }
     if (provider === 'opencode') {
       addLog(
         'info',
-        replan
-          ? 'Replanning with OpenCode Console (text-only)…'
-          : 'Planning with OpenCode Console (text-only)…'
+        replan ? 'Replanning with OpenCode Console…' : 'Planning with OpenCode Console…'
       );
       return window.lumen.planWithOpenCode(promptText, observed, replan);
     }
@@ -471,9 +492,7 @@ export default function App() {
       }
       addLog(
         'info',
-        replan
-          ? 'Replanning with custom provider (text-only)…'
-          : 'Planning with custom provider (text-only)…'
+        replan ? 'Replanning with custom provider…' : 'Planning with custom provider…'
       );
       return window.lumen.planWithCustomProvider(selected, promptText, observed, replan);
     }
@@ -1747,6 +1766,10 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [running, session.status]);
 
+  useEffect(() => {
+    if (appMode !== 'lab' && view === 'tests') setView('session');
+  }, [appMode, view]);
+
   const sessionActive =
     running ||
     ['listening', 'planning', 'replanning', 'awaiting_approval', 'executing', 'verifying'].includes(
@@ -1968,6 +1991,12 @@ export default function App() {
     customDraft && customDraft.baseUrl.trim()
       ? resolveCustomEndpoint(customDraft.baseUrl, customDraft.format, customDraft.model)
       : null;
+  const technicalLogPattern =
+    /^(Session started|Observed |Accessibility candidates:|OCR candidates:|Observation note:|Target: |Verify: |Settings (loaded|saved)|Fixture driver|Low target confidence|Other candidates|Driver smoke|Overlay (shown|hidden)|Voice:|OpenCode models:|Custom provider (profile|connection)|Scripted (plan|replan)|Drive mode selected|Offline demo mode)/;
+  const visibleLogs =
+    appMode === 'lab'
+      ? logs
+      : logs.filter((entry) => !technicalLogPattern.test(entry.message));
 
   const handleViewTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
@@ -1975,16 +2004,14 @@ export default function App() {
   ): void => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const index = VIEW_TAB_ORDER.indexOf(current);
+    const views: AppView[] = appMode === 'lab' ? VIEW_TAB_ORDER : ['session', 'settings'];
+    const index = Math.max(0, views.indexOf(current));
     const next: AppView =
       event.key === 'Home'
-        ? 'session'
+        ? views[0]
         : event.key === 'End'
-          ? 'tests'
-          : VIEW_TAB_ORDER[
-              (index + (event.key === 'ArrowRight' ? 1 : VIEW_TAB_ORDER.length - 1)) %
-                VIEW_TAB_ORDER.length
-            ];
+          ? views[views.length - 1]
+          : views[(index + (event.key === 'ArrowRight' ? 1 : views.length - 1)) % views.length];
     setView(next);
     const refs: Record<AppView, { current: HTMLButtonElement | null }> = {
       session: sessionTabRef,
@@ -2061,33 +2088,61 @@ export default function App() {
             <Icon name="sliders" size={16} />
             Settings
           </button>
-          <button
-            ref={testsTabRef}
-            type="button"
-            role="tab"
-            id="view-tab-tests"
-            aria-selected={view === 'tests'}
-            aria-controls="view-panel-tests"
-            tabIndex={view === 'tests' ? 0 : -1}
-            className={`view-tab ${view === 'tests' ? 'is-active' : ''}`}
-            data-testid="nav-tests"
-            onClick={() => setView('tests')}
-            onKeyDown={(event) => handleViewTabKeyDown(event, 'tests')}
-          >
-            <Icon name="terminal" size={16} />
-            Tests &amp; logs
-          </button>
+          {appMode === 'lab' ? (
+            <button
+              ref={testsTabRef}
+              type="button"
+              role="tab"
+              id="view-tab-tests"
+              aria-selected={view === 'tests'}
+              aria-controls="view-panel-tests"
+              tabIndex={view === 'tests' ? 0 : -1}
+              className={`view-tab ${view === 'tests' ? 'is-active' : ''}`}
+              data-testid="nav-tests"
+              onClick={() => setView('tests')}
+              onKeyDown={(event) => handleViewTabKeyDown(event, 'tests')}
+            >
+              <Icon name="terminal" size={16} />
+              Tests &amp; logs
+            </button>
+          ) : null}
         </nav>
 
         <div className="topbar-actions">
+          <div className="mode-switch" role="group" aria-label="App mode">
+            <button
+              type="button"
+              className={`mode-switch-button ${appMode === 'product' ? 'is-active' : ''}`}
+              data-testid="app-mode-product"
+              aria-pressed={appMode === 'product'}
+              title="Polished product workspace"
+              onClick={() => switchAppMode('product')}
+            >
+              <Icon name="spark" size={14} />
+              Product
+            </button>
+            <button
+              type="button"
+              className={`mode-switch-button ${appMode === 'lab' ? 'is-active' : ''}`}
+              data-testid="app-mode-lab"
+              aria-pressed={appMode === 'lab'}
+              title="Tests, diagnostics, and advanced controls"
+              onClick={() => switchAppMode('lab')}
+            >
+              <Icon name="science" size={14} />
+              Lab
+            </button>
+          </div>
           <div className="status-pill" role="status" aria-live="polite">
             <span className={`status-dot status-${session.status}`} aria-hidden="true" />
             <span data-testid="status">{busyLabel}</span>
           </div>
-          <span className="topbar-note" title="Current desktop session">
-            <Icon name="shield" size={14} />
-            {platformNote}
-          </span>
+          {appMode === 'lab' ? (
+            <span className="topbar-note" title="Current desktop session">
+              <Icon name="shield" size={14} />
+              {platformNote}
+            </span>
+          ) : null}
           <button
             type="button"
             className={`button save-button ${settingsDirty ? 'has-changes' : ''}`}
@@ -2196,7 +2251,9 @@ export default function App() {
                       <option value="gemini">Gemini 4 Neon (recommended)</option>
                       <option value="opencode">OpenCode Console</option>
                       <option value="custom">Custom provider</option>
-                      <option value="scripted">Offline demo (scripted)</option>
+                      {appMode === 'lab' || provider === 'scripted' ? (
+                        <option value="scripted">Offline demo (scripted)</option>
+                      ) : null}
                     </select>
                     <Icon name="chevronDown" size={14} className="select-caret" />
                   </div>
@@ -2226,29 +2283,31 @@ export default function App() {
                 <details className="advanced-details">
                   <summary>Advanced controls</summary>
                   <div className="advanced-body">
-                    <label className="field">
-                      <span>Action driver</span>
-                      <div className="select-wrap">
-                        <select
-                          data-testid="driver-select"
-                          value={driverSetting}
-                          onChange={(event) =>
-                            setDriverSetting(event.target.value as Settings['driver'])
-                          }
-                          disabled={controlsBusy}
-                        >
-                          <option value="auto">Auto (xdotool or ydotool)</option>
-                          <option value="xdotool">xdotool (X11)</option>
-                          <option value="ydotool">ydotool (Wayland)</option>
-                          <option value="fixture">Fixture (tests)</option>
-                        </select>
-                        <Icon name="chevronDown" size={14} className="select-caret" />
-                      </div>
-                      <small>
-                        Auto uses xdotool on X11 and ydotool on Wayland. Fixture simulates actions
-                        for tests.
-                      </small>
-                    </label>
+                    {appMode === 'lab' ? (
+                      <label className="field">
+                        <span>Action driver</span>
+                        <div className="select-wrap">
+                          <select
+                            data-testid="driver-select"
+                            value={driverSetting}
+                            onChange={(event) =>
+                              setDriverSetting(event.target.value as Settings['driver'])
+                            }
+                            disabled={controlsBusy}
+                          >
+                            <option value="auto">Auto (xdotool or ydotool)</option>
+                            <option value="xdotool">xdotool (X11)</option>
+                            <option value="ydotool">ydotool (Wayland)</option>
+                            <option value="fixture">Fixture (tests)</option>
+                          </select>
+                          <Icon name="chevronDown" size={14} className="select-caret" />
+                        </div>
+                        <small>
+                          Auto uses xdotool on X11 and ydotool on Wayland. Fixture simulates actions
+                          for tests.
+                        </small>
+                      </label>
+                    ) : null}
 
                     <label className="checkbox-row">
                       <input
@@ -2306,29 +2365,35 @@ export default function App() {
                         ? 'Waiting for the first frame…'
                         : 'Off — starts when you run a task'}
                   </span>
-                  <span className="capture-mode-label">
-                    <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span> capture
-                    path
-                  </span>
+                  {appMode === 'lab' ? (
+                    <span className="capture-mode-label">
+                      <span data-testid="capture-mode">{captureFrame?.mode ?? 'none'}</span> capture
+                      path
+                    </span>
+                  ) : null}
                 </div>
-                <div className="perception-meta" data-testid="perception-status">
-                  {perception ? (
-                    <>
-                      <span>{perception.status}</span>
-                      <span>{perception.backend}</span>
-                      <span>{perception.platform}</span>
-                      <span>{perception.fps.toFixed(1)} FPS</span>
-                      <span>frame {Math.round(perception.frameAgeMs)} ms</span>
-                      <span>{perception.droppedFrames} dropped</span>
-                    </>
-                  ) : (
-                    <span>Perception idle</span>
-                  )}
-                </div>
-                {perception?.notice ? (
-                  <p className="field-note perception-notice" data-testid="perception-notice">
-                    {perception.notice}
-                  </p>
+                {appMode === 'lab' ? (
+                  <>
+                    <div className="perception-meta" data-testid="perception-status">
+                      {perception ? (
+                        <>
+                          <span>{perception.status}</span>
+                          <span>{perception.backend}</span>
+                          <span>{perception.platform}</span>
+                          <span>{perception.fps.toFixed(1)} FPS</span>
+                          <span>frame {Math.round(perception.frameAgeMs)} ms</span>
+                          <span>{perception.droppedFrames} dropped</span>
+                        </>
+                      ) : (
+                        <span>Perception idle</span>
+                      )}
+                    </div>
+                    {perception?.notice ? (
+                      <p className="field-note perception-notice" data-testid="perception-notice">
+                        {perception.notice}
+                      </p>
+                    ) : null}
+                  </>
                 ) : null}
                 <div className="row gap-sm">
                   <button
@@ -2374,19 +2439,23 @@ export default function App() {
                   />
                   <small>Lumen can safely type here. Try asking it to type into the scratch field.</small>
                 </label>
-                <button
-                  type="button"
-                  className="button button-quiet full-width"
-                  data-testid="driver-smoke"
-                  onClick={() => void driverSmoke()}
-                  disabled={running}
-                >
-                  <Icon name="terminal" size={16} />
-                  Driver smoke test
-                </button>
-                <p className="field-note">
-                  Checks the action driver by typing into the scratch field.
-                </p>
+                {appMode === 'lab' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="button button-quiet full-width"
+                      data-testid="driver-smoke"
+                      onClick={() => void driverSmoke()}
+                      disabled={running}
+                    >
+                      <Icon name="terminal" size={16} />
+                      Driver smoke test
+                    </button>
+                    <p className="field-note">
+                      Checks the action driver by typing into the scratch field.
+                    </p>
+                  </>
+                ) : null}
               </section>
 
               <div className="sidebar-note">
@@ -2406,6 +2475,13 @@ export default function App() {
                     Describe one task in plain language. Lumen looks at your screen, makes a
                     short plan, asks before risky actions, and verifies each step.
                   </p>
+                  {appMode === 'lab' ? (
+                    <p className="lab-mode-note" data-testid="lab-mode-note">
+                      <Icon name="science" size={13} />
+                      Lab mode — tests, raw observations, internal logs, and driver controls are
+                      visible.
+                    </p>
+                  ) : null}
                 </div>
                 <div
                   className={`planner-chip ${plannerReady ? 'is-ready' : 'needs-setup'}`}
@@ -2461,10 +2537,20 @@ export default function App() {
                     </h2>
                     <p>
                       {provider === 'gemini'
-                        ? 'Lumen needs a planner to turn your request into steps. Paste a Gemini API key in Settings (or set GEMINI_API_KEY) — it stays on this computer. Or try the offline demo first.'
+                        ? `Lumen needs a planner to turn your request into steps. Paste a Gemini API key in Settings${
+                            appMode === 'lab' ? ' (or set GEMINI_API_KEY)' : ''
+                          } — it stays on this computer.${
+                            appMode === 'lab' ? ' Or try the offline demo first.' : ''
+                          }`
                         : provider === 'opencode'
-                          ? 'Paste an OpenCode API key in Settings (or set OPENCODE_API_KEY) to plan with OpenCode Console. Or try the offline demo first.'
-                          : 'Add a compatible endpoint profile in Settings with its base URL, model, and key. Or try the offline demo first.'}
+                          ? `Paste an OpenCode API key in Settings${
+                              appMode === 'lab' ? ' (or set OPENCODE_API_KEY)' : ''
+                            } to plan with OpenCode Console.${
+                              appMode === 'lab' ? ' Or try the offline demo first.' : ''
+                            }`
+                          : `Add a compatible endpoint profile in Settings with its base URL, model, and key.${
+                              appMode === 'lab' ? ' Or try the offline demo first.' : ''
+                            }`}
                     </p>
                   </div>
                   <div className="setup-actions">
@@ -2489,18 +2575,20 @@ export default function App() {
                           ? 'Add OpenCode key'
                           : 'Add custom provider'}
                     </button>
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      data-testid="setup-try-offline"
-                      onClick={() => {
-                        setProvider('scripted');
-                        addLog('info', 'Offline demo mode selected.');
-                      }}
-                    >
-                      <Icon name="terminal" size={16} />
-                      Try offline demo
-                    </button>
+                    {appMode === 'lab' ? (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        data-testid="setup-try-offline"
+                        onClick={() => {
+                          setProvider('scripted');
+                          addLog('info', 'Offline demo mode selected.');
+                        }}
+                      >
+                        <Icon name="terminal" size={16} />
+                        Try offline demo
+                      </button>
+                    ) : null}
                   </div>
                 </section>
               ) : null}
@@ -2560,7 +2648,9 @@ export default function App() {
                   <p>{requestHelper}</p>
                   {provider === 'gemini' && !apiKey.trim() ? (
                     <p className="helper-warn helper-action">
-                      <span>Gemini needs an API key (or GEMINI_API_KEY).</span>
+                      <span>
+                        Gemini needs an API key{appMode === 'lab' ? ' (or GEMINI_API_KEY)' : ''}.
+                      </span>
                       <button
                         type="button"
                         className="inline-action"
@@ -2573,7 +2663,9 @@ export default function App() {
                   ) : null}
                   {provider === 'opencode' && !opencodeApiKey.trim() ? (
                     <p className="helper-warn helper-action">
-                      <span>OpenCode needs an API key (or OPENCODE_API_KEY).</span>
+                      <span>
+                        OpenCode needs an API key{appMode === 'lab' ? ' (or OPENCODE_API_KEY)' : ''}.
+                      </span>
                       <button
                         type="button"
                         className="inline-action"
@@ -2740,7 +2832,7 @@ export default function App() {
                 ) : null}
               </section>
 
-              {scriptedMode ? (
+              {scriptedMode && appMode === 'lab' ? (
                 <section className="scenario-strip" aria-label="Scripted scenarios">
                   <div className="strip-head">
                     <div>
@@ -2794,7 +2886,7 @@ export default function App() {
                 </section>
               ) : null}
 
-              {observation && observationCounts ? (
+              {appMode === 'lab' && observation && observationCounts ? (
                 <section className="observation-panel" data-testid="observation">
                   <div className="observation-head">
                     <div>
@@ -2860,8 +2952,9 @@ export default function App() {
                   <div>
                     <strong>{session.error}</strong>
                     <p>
-                      Check the transcript or settings, adjust the request, then press the main
-                      button to try again.
+                      {appMode === 'lab'
+                        ? 'Check the transcript or settings, adjust the request, then press the main button to try again.'
+                        : 'Check your settings or adjust the request, then try again.'}
                     </p>
                     {provider !== 'scripted' &&
                     /key|provider|profile|model|base url|settings/i.test(session.error) ? (
@@ -3031,8 +3124,12 @@ export default function App() {
                         </strong>
                         <p>
                           {session.status === 'planning'
-                            ? 'Lumen is turning the observation into a short, verifiable plan.'
-                            : 'Accessibility first, OCR fallback. No screenshot is uploaded.'}
+                            ? appMode === 'lab'
+                              ? 'Lumen is turning the observation into a short, verifiable plan.'
+                              : 'Lumen is turning what is on screen into a short, verifiable plan.'
+                            : appMode === 'lab'
+                              ? 'Accessibility first, OCR fallback. No screenshot is uploaded.'
+                              : 'No screenshot is uploaded — only visible controls and text.'}
                         </p>
                       </div>
                     </div>
@@ -3055,13 +3152,16 @@ export default function App() {
                   )}
                 </section>
 
-                <section className="transcript-panel" aria-label="Transcript">
+                <section
+                  className="transcript-panel"
+                  aria-label={appMode === 'lab' ? 'Transcript' : 'Activity'}
+                >
                   <div className="panel-bar">
                     <div className="panel-title">
-                      <Icon name="terminal" size={18} />
-                      <h2>Transcript</h2>
+                      <Icon name={appMode === 'lab' ? 'terminal' : 'list'} size={18} />
+                      <h2>{appMode === 'lab' ? 'Transcript' : 'Activity'}</h2>
                     </div>
-                    <span className="panel-meta">{logs.length} events</span>
+                    <span className="panel-meta">{visibleLogs.length} events</span>
                   </div>
                   <div
                     className="log-list"
@@ -3069,19 +3169,20 @@ export default function App() {
                     role="log"
                     aria-live="polite"
                   >
-                    {logs.length === 0 ? (
+                    {visibleLogs.length === 0 ? (
                       <div className="empty-state empty-state-compact">
                         <span className="empty-icon">
-                          <Icon name="terminal" size={20} />
+                          <Icon name={appMode === 'lab' ? 'terminal' : 'list'} size={20} />
                         </span>
-                        <h3>No events yet</h3>
+                        <h3>{appMode === 'lab' ? 'No events yet' : 'Nothing yet'}</h3>
                         <p>
-                          Session steps, approvals, and verification results will appear here as
-                          they happen.
+                          {appMode === 'lab'
+                            ? 'Session steps, approvals, and verification results will appear here as they happen.'
+                            : 'Progress, approvals, and results will appear here as Lumen works.'}
                         </p>
                       </div>
                     ) : (
-                      logs.map((entry) => (
+                      visibleLogs.map((entry) => (
                         <div key={entry.id} className={`log-entry log-${entry.level}`}>
                           <span className="log-time">{entry.time}</span>
                           <span className="log-level" aria-hidden="true">
@@ -3880,7 +3981,7 @@ export default function App() {
           settingsLoaded={settingsLoaded}
           settingsDirty={settingsDirty}
           sessionBusy={controlsBusy}
-          hidden={view !== 'tests'}
+          hidden={appMode !== 'lab' || view !== 'tests'}
           onOpenSettings={openSettingsForKey}
         />
       </main>

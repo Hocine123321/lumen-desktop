@@ -184,6 +184,7 @@ test.describe.serial('Lumen signed updates', () => {
     page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByTestId('status')).toHaveText(/idle/i);
+    await page.getByTestId('app-mode-lab').click();
     await expect(page.getByTestId('show-me')).toBeVisible();
     artifactPath = `${targetPath}.previous`;
   });

@@ -26,6 +26,7 @@ export type IconName =
   | 'shield'
   | 'terminal'
   | 'spark'
+  | 'science'
   | 'plug'
   | 'download'
   | 'list'
@@ -148,6 +149,12 @@ const iconPaths: Record<IconName, ReactNode> = {
     <>
       <path d="M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8L12 3.5Z" />
       <path d="M18.5 16.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z" />
+    </>
+  ),
+  science: (
+    <>
+      <path d="M9 3.5h6M10 3.5v6.1l-4.7 8.1A2 2 0 0 0 7 21h10a2 2 0 0 0 1.7-3.3L14 9.6V3.5" />
+      <path d="M8.6 15.5h6.8" />
     </>
   ),
   plug: (

@@ -74,6 +74,13 @@ sudo apt install ./lumen_amd64.deb
 
 The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, and the Electron runtime libraries. If an AppImage launch lacks `xdotool` or `tesseract`, Lumen falls back to the fixture driver / OCR-only mode and says so in the action log. On native Wayland, confirm `xdg-desktop-portal`, a screen-cast backend, PipeWire, and `ydotool` are available; if live capture cannot start, Lumen falls back to desktopCapturer polling and marks perception as degraded, and if ydotool is unavailable the driver reports a clear error.
 
+## Product and Lab modes
+
+The top bar has a **Product / Lab** switch, remembered between launches:
+
+- **Product** is the shipping-ready workspace. It keeps the clean task composer, plan, activity feed, approvals, voice steering, providers, and updates, while hiding lab-only chrome: the **Tests & logs** tab, raw observation panel, internal log lines, scripted demos and offline planner option, driver/fixture selector, driver smoke test, platform note, and capture/perception telemetry.
+- **Lab** is for testing and diagnosis. It adds **Tests & logs** (real-world tests and diagnostic logs), the raw observation panel and full transcript, scripted demos, the driver selector (including fixture), driver smoke test, and capture/perception telemetry.
+
 ## Use the live session
 
 1. Open **Settings** from the top navigation and paste a Gemini API key and/or an OpenCode API key, then click **Save settings** in the top bar. `GEMINI_API_KEY` and `OPENCODE_API_KEY` environment variables also work. For OpenCode, confirm the model ID (default `qwen3.8-omni-flash`) and optionally refresh the chat model list; custom profiles live under **Settings → Planners & keys**. The Settings page shows which keys are saved, lets you show/hide each key while checking it, and marks unsaved changes until you save.

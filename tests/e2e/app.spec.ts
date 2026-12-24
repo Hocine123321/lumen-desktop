@@ -99,6 +99,9 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByTestId('status')).toHaveText(/idle/i);
+    await expect(page.getByTestId('app-mode-product')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('app-mode-lab').click();
+    await expect(page.getByTestId('app-mode-lab')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('show-me')).toBeVisible();
   });
 
@@ -385,5 +388,24 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     await expect(page.getByTestId('logs-search')).toBeVisible();
     await page.getByTestId('nav-session').click();
     await expect(page.getByTestId('status')).toBeVisible();
+  });
+
+  test('splits the app into product and lab modes', async () => {
+    await page.getByTestId('app-mode-product').click();
+    await expect(page.getByTestId('app-mode-product')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('nav-tests')).toHaveCount(0);
+    await expect(page.getByTestId('show-me')).toHaveCount(0);
+    await expect(page.getByTestId('observation')).toHaveCount(0);
+    await expect(page.getByTestId('lab-mode-note')).toHaveCount(0);
+    await expect(page.getByTestId('driver-smoke')).toHaveCount(0);
+    await expect(page.getByTestId('action-log')).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem('lumen.appMode'))).toBe('product');
+
+    await page.getByTestId('app-mode-lab').click();
+    await expect(page.getByTestId('app-mode-lab')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('nav-tests')).toBeVisible();
+    await expect(page.getByTestId('show-me')).toBeVisible();
+    await expect(page.getByTestId('lab-mode-note')).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem('lumen.appMode'))).toBe('lab');
   });
 });

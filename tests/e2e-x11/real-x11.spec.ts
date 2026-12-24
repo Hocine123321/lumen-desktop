@@ -331,6 +331,7 @@ test.describe.serial('Lumen real X11 session', () => {
     page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByTestId('status')).toHaveText(/idle/i);
+    await page.getByTestId('app-mode-lab').click();
     await expect(page.getByTestId('show-me')).toBeVisible({ timeout: 15_000 });
 
     const lumenId = await findLumenWindow();
