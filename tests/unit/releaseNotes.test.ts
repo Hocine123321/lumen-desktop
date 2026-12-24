@@ -67,12 +67,8 @@ describe('release notes generator', () => {
       commit(repo, `Change number ${index} with a reasonably long description`);
     }
     const outPath = path.join(repo, 'release', 'RELEASE_NOTES.md');
-    const output = runNotes(
-      ['--to', 'HEAD', '--max-chars', '120', '--out', outPath],
-      repo
-    );
-    const text = output.trim();
-    expect(readFileSync(outPath, 'utf8').trim()).toBe(text);
+    runNotes(['--to', 'HEAD', '--max-chars', '120', '--out', outPath], repo);
+    const text = readFileSync(outPath, 'utf8').trim();
     expect(text.length).toBeLessThanOrEqual(120);
     expect(text).toContain("## What's changed");
     expect(text.endsWith('…')).toBe(true);

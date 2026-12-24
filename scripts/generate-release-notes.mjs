@@ -118,7 +118,7 @@ if (outPath) {
   const resolved = path.resolve(outPath);
   await mkdir(path.dirname(resolved), { recursive: true });
   await writeFile(resolved, `${notes}\n`, 'utf8');
-  console.log(`generate-release-notes: wrote ${resolved} (${notes.length} chars)`);
+  console.error(`generate-release-notes: wrote ${resolved} (${notes.length} chars)`);
 } else {
   process.stdout.write(`${notes}\n`);
 }
