@@ -30,6 +30,7 @@ let droppedFrames = 0;
 let lastTickAt = 0;
 let lastSnapshotAt = 0;
 let snapshotEncoding = false;
+let pendingSnapshotRequest = false;
 let frameTimestamps: number[] = [];
 let frameDurations: number[] = [];
 let lastAdaptAt = 0;
@@ -122,6 +123,10 @@ function sendSnapshot(now: number, width: number, height: number): void {
         })
         .finally(() => {
           snapshotEncoding = false;
+          if (pendingSnapshotRequest && running && video && video.readyState >= 2) {
+            pendingSnapshotRequest = false;
+            sendSnapshot(Date.now(), video.videoWidth, video.videoHeight);
+          }
         });
     },
     'image/jpeg',
@@ -234,6 +239,7 @@ async function start(next: CaptureWorkerConfig): Promise<void> {
   lastSnapshotAt = 0;
   lastAdaptAt = 0;
   snapshotEncoding = false;
+  pendingSnapshotRequest = false;
   frameTimestamps = [];
   frameDurations = [];
   previousGrid = null;
@@ -286,6 +292,14 @@ window.lumen.captureWorkerOnStart((next) => {
 });
 window.lumen.captureWorkerOnStop(() => {
   stop();
+});
+window.lumen.captureWorkerOnSnapshotRequest(() => {
+  if (!running || !video || video.readyState < 2 || video.videoWidth <= 0) return;
+  if (snapshotEncoding) {
+    pendingSnapshotRequest = true;
+    return;
+  }
+  sendSnapshot(Date.now(), video.videoWidth, video.videoHeight);
 });
 window.addEventListener('beforeunload', () => {
   running = false;

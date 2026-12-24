@@ -449,6 +449,7 @@ export interface LumenApi {
   cancelAction(): Promise<void>;
   captureWorkerOnStart(callback: (config: CaptureWorkerConfig) => void): () => void;
   captureWorkerOnStop(callback: () => void): () => void;
+  captureWorkerOnSnapshotRequest(callback: () => void): () => void;
   captureWorkerMeta(meta: CaptureWorkerMeta): void;
   captureWorkerSnapshot(frame: CaptureWorkerSnapshot): void;
   captureWorkerError(message: string): void;

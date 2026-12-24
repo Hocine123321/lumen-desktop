@@ -59,6 +59,11 @@ const api: LumenApi = {
     ipcRenderer.on('capture-worker:stop', listener);
     return () => ipcRenderer.removeListener('capture-worker:stop', listener);
   },
+  captureWorkerOnSnapshotRequest: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('capture-worker:snapshot-request', listener);
+    return () => ipcRenderer.removeListener('capture-worker:snapshot-request', listener);
+  },
   captureWorkerMeta: (meta: CaptureWorkerMeta) => {
     ipcRenderer.send('capture:worker-meta', meta);
   },

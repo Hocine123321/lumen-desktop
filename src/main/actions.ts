@@ -829,7 +829,7 @@ export class ActionExecutor {
     const slowWaylandFrames =
       captureStateForVerify.platform === 'wayland' &&
       captureStateForVerify.backend === 'display-media';
-    const minimumVerifyTimeout = slowWaylandFrames ? 1600 : 900;
+    const minimumVerifyTimeout = slowWaylandFrames ? 2500 : 900;
     const timeoutMs = Math.min(
       3000,
       Math.max(300, verification.timeoutMs ?? 1000, minimumVerifyTimeout)

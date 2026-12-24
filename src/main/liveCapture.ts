@@ -256,9 +256,14 @@ export class LiveCaptureService implements CaptureAccess {
     }
     if (this.running && this.mode === 'screen') {
       const deadline = Date.now() + 550;
+      let requestedAt = 0;
       while (Date.now() < deadline) {
         if (this.latestSnapshot && Date.now() - this.latestSnapshot.timestamp <= 250) {
           return this.latestSnapshot;
+        }
+        if (Date.now() - requestedAt >= 220) {
+          requestedAt = Date.now();
+          this.requestSnapshot();
         }
         await delay(25);
       }
@@ -296,9 +301,14 @@ export class LiveCaptureService implements CaptureAccess {
     }
     if (this.running && this.mode === 'screen') {
       const deadline = Date.now() + Math.max(50, timeoutMs);
+      let requestedAt = 0;
       while (Date.now() < deadline) {
         if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
           return this.latestSnapshot;
+        }
+        if (Date.now() - requestedAt >= 220) {
+          requestedAt = Date.now();
+          this.requestSnapshot();
         }
         await delay(25);
       }
@@ -332,6 +342,15 @@ export class LiveCaptureService implements CaptureAccess {
     };
     if (snapshot.timestamp > since) this.latestSnapshot = snapshot;
     return snapshot;
+  }
+
+  private requestSnapshot(): void {
+    if (!this.worker || this.worker.isDestroyed()) return;
+    try {
+      this.worker.webContents.send('capture-worker:snapshot-request');
+    } catch {
+      // The worker may already be closing.
+    }
   }
 
   private isWorkerSender(sender: Electron.WebContents): boolean {
@@ -414,7 +433,7 @@ export class LiveCaptureService implements CaptureAccess {
       const config: CaptureWorkerConfig = {
         fps: 30,
         maxSnapshotWidth: 1920,
-        snapshotIntervalMs: 150,
+        snapshotIntervalMs: 250,
         gridWidth: 64,
         gridHeight: 36
       };

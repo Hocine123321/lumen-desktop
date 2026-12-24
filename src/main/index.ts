@@ -227,7 +227,7 @@ async function resolveDriver(requested: Settings['driver']): Promise<ComputerDri
     const wantXdotool = requested === 'xdotool' || requested === 'auto';
     if (wantXdotool && (await xdotoolDriver.isAvailable())) resolved = xdotoolDriver;
   }
-  if (resolved.name === 'fixture' && requested !== 'fixture') {
+  if (resolved.name === 'fixture') {
     diag(
       'warn',
       'driver',

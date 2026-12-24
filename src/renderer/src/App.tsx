@@ -412,9 +412,10 @@ export default function App() {
       }
       const verification = step.verification;
       const verificationText =
-        verification?.kind === 'targetText' && verification.text?.trim()
+        expected.trim() ||
+        (verification?.kind === 'targetText' && verification.text?.trim()
           ? verification.text.trim()
-          : expected.trim();
+          : '');
       if (verificationText) {
         const verified = await waitForScratchText(
           verificationText,
