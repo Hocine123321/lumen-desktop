@@ -15,10 +15,13 @@ import {
   describeTarget,
   describeVerification,
   isScratchTarget,
+  normalizeText,
   roleLabel,
   sourceLabel,
   truncate
 } from '../shared/targets';
+import { MAX_RESOLUTION_RETRIES } from '../shared/controlLoop';
+import type { WindowFocusTarget } from '../shared/windowing';
 import { checkTargetState } from '../shared/targetState';
 import type { ComputerDriver } from './driver/types';
 import { imageDifference } from './desktop';
@@ -41,6 +44,8 @@ export interface ActionContext {
   }): Promise<DesktopObservation>;
   invalidateObservation(): void;
   focusScratch(): Promise<void>;
+  focusWindow(target: WindowFocusTarget): Promise<{ ok: boolean; detail: string }>;
+  focusLastExternalWindow(): Promise<{ ok: boolean; detail: string }>;
   scratchTarget(): ResolvedTarget;
   capture(): CaptureAccess;
   vision?: VisionGrounder;
@@ -129,6 +134,46 @@ function needsScratchVerification(step: PlanStep): boolean {
   );
 }
 
+function isLumenApp(app: string | undefined): boolean {
+  return normalizeText(app ?? '') === 'lumen';
+}
+
+function focusRequestFromSemantic(
+  target: SemanticTarget | undefined,
+  requireWindowIdentity = false
+): WindowFocusTarget | null {
+  if (!target || isScratchTarget(target)) return null;
+  if (isLumenApp(target.app) && !target.window && target.role !== 'window') return null;
+  const title = target.window || (target.role === 'window' ? target.label : undefined);
+  if (!target.app && !title) return null;
+  if (requireWindowIdentity && !target.app && !title) return null;
+  return {
+    app: target.app,
+    window: title ?? target.window,
+    title: target.role === 'window' ? target.label : undefined
+  };
+}
+
+function focusRequestFromResolved(target: ResolvedTarget): WindowFocusTarget | null {
+  if (isLumenApp(target.app)) return null;
+  if (!target.app && !target.window && !target.pid) return null;
+  return {
+    app: target.app,
+    window: target.window,
+    pid: target.pid ?? null,
+    bounds: target.bounds
+  };
+}
+
+function targetlessNeedsPreviousWindow(step: PlanStep): boolean {
+  if (step.target) return false;
+  if (step.kind === 'key') {
+    const key = (step.key ?? '').toLowerCase();
+    if (/alt\s*\+\s*tab/.test(key)) return false;
+  }
+  return step.kind === 'type' || step.kind === 'key' || step.kind === 'scroll' || step.kind === 'send' || step.kind === 'delete';
+}
+
 export class ActionExecutor {
   private cancelRequested = false;
 
@@ -199,9 +244,10 @@ export class ActionExecutor {
       if (withVision.target) return withVision;
     }
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_RESOLUTION_RETRIES; attempt += 1) {
       this.context.invalidateObservation();
-      if (!(await this.delayUnlessCancelled(attempt === 0 ? 120 : 240))) break;
+      const waitMs = attempt === 0 ? 180 : attempt === 1 ? 420 : 800;
+      if (!(await this.delayUnlessCancelled(waitMs))) break;
       const fresh = await this.context.observe({ profile: 'fast', targetHint: target });
       const freshContext = this.resolutionContext(fresh);
       const freshReport = resolveTargetDetailed(target, fresh.targets, freshContext);
@@ -297,6 +343,55 @@ export class ActionExecutor {
       };
     }
 
+    if (step.kind === 'focus') {
+      if (!step.target) {
+        return {
+          ok: false,
+          verified: false,
+          detail: 'Focus needs a window or app target.',
+          driver: driver.name
+        };
+      }
+      const request = focusRequestFromSemantic(step.target, true);
+      if (!request) {
+        return {
+          ok: false,
+          verified: false,
+          detail: `Focus needs a window or app name for ${describeTarget(step.target)}.`,
+          driver: driver.name
+        };
+      }
+      const focusFinishedAt = Date.now();
+      const focusResult = fixture
+        ? { ok: true, detail: 'fixture window focus' }
+        : await this.context.focusWindow(request);
+      if (!focusResult.ok) {
+        return {
+          ok: false,
+          verified: false,
+          detail: focusResult.detail,
+          driver: driver.name
+        };
+      }
+      const focusDetail = `Focused ${describeTarget(step.target)} (${focusResult.detail}).`;
+      if (!step.verification) {
+        return { ok: true, verified: true, detail: focusDetail, driver: driver.name };
+      }
+      const focusVerification = fixture
+        ? { verified: true, summary: `${describeVerification(step.verification)} (fixture)` }
+        : step.verification.kind === 'changed'
+          ? { verified: true, summary: 'window focus confirmed' }
+          : await this.verify(step, step.verification, null, null, '', focusFinishedAt);
+      return {
+        ok: true,
+        verified: focusVerification.verified,
+        detail: `${focusDetail} ${focusVerification.verified ? 'Verified' : 'Not verified'}: ${
+          focusVerification.summary
+        }.`,
+        driver: driver.name
+      };
+    }
+
     if (step.kind === 'click' && !step.target) {
       return {
         ok: false,
@@ -322,6 +417,35 @@ export class ActionExecutor {
       };
     }
 
+    let focusNote = '';
+    let focusAttempted = false;
+    if (!fixture && step.kind !== 'highlight') {
+      if (step.target && !isScratchTarget(step.target)) {
+        const preFocus = focusRequestFromSemantic(step.target);
+        if (preFocus) {
+          const result = await this.context.focusWindow(preFocus);
+          if (result.ok) {
+            focusAttempted = true;
+            if (result.detail !== 'already focused') {
+              await this.delayUnlessCancelled(120);
+              this.context.invalidateObservation();
+            }
+          } else {
+            focusNote = result.detail;
+          }
+        }
+      } else if (!step.target && targetlessNeedsPreviousWindow(step)) {
+        const result = await this.context.focusLastExternalWindow();
+        if (result.ok) {
+          focusAttempted = true;
+          if (result.detail !== 'already focused') {
+            await this.delayUnlessCancelled(100);
+            this.context.invalidateObservation();
+          }
+        }
+      }
+    }
+
     let resolved: ResolvedTarget | null = null;
     let resolution: TargetResolutionReport | null = null;
     if (step.target) {
@@ -331,13 +455,43 @@ export class ActionExecutor {
         return {
           ok: false,
           verified: false,
-          detail: resolution.reason,
+          detail: `${resolution.reason}${focusNote ? ` Window focus note: ${focusNote}` : ''}`,
           driver: driver.name,
           confidence: resolution.confidence,
           alternatives: resolution.ambiguous
             ? resolution.candidates.slice(1).map((candidate) => truncate(candidate.label, 60))
             : undefined
         };
+      }
+      if (!fixture && !isScratchTarget(step.target)) {
+        const resolvedFocus = focusRequestFromResolved(resolved);
+        if (resolvedFocus) {
+          const result = await this.context.focusWindow(resolvedFocus);
+          if (result.ok) {
+            if (result.detail !== 'already focused') {
+              focusAttempted = true;
+              await this.delayUnlessCancelled(140);
+              this.context.invalidateObservation();
+              const refreshed = await this.context.observe({
+                profile: 'fast',
+                targetHint: step.target
+              });
+              const refreshedReport = resolveTargetDetailed(
+                step.target,
+                refreshed.targets,
+                this.resolutionContext(refreshed)
+              );
+              if (refreshedReport.target) {
+                resolved = refreshedReport.target;
+                resolution = refreshedReport;
+              }
+            } else if (!focusAttempted) {
+              focusAttempted = true;
+            }
+          } else if (!focusNote) {
+            focusNote = result.detail;
+          }
+        }
       }
       if (!fixture && resolved.enabled === false && !isScratchTarget(step.target)) {
         const enabled = await this.waitForEnabled(step.target, resolved, 600);
@@ -515,7 +669,9 @@ export class ActionExecutor {
       return {
         ok: false,
         verified: false,
-        detail: this.cancelRequested ? 'Cancelled by user.' : truncate(failDetail, 240),
+        detail: this.cancelRequested
+          ? 'Cancelled by user.'
+          : truncate(`${focusNote ? `Focus: ${focusNote}. ` : ''}${failDetail}`, 240),
         driver: driver.name,
         target: resolved ?? undefined,
         source: resolved?.source,
@@ -526,6 +682,7 @@ export class ActionExecutor {
 
     const lastDetail = results[results.length - 1]?.detail ?? `${driver.name}: ${step.kind}`;
     let detail = lastDetail;
+    if (focusNote) detail = `Focus note: ${focusNote}. ${detail}`;
     if (resolved) {
       detail += ` on "${truncate(resolved.label, 80)}" (${roleLabel(resolved.role)}, ${sourceLabel(
         resolved.source

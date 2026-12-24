@@ -1,4 +1,5 @@
 import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
+import { fetchWithProviderRetry } from './providerHttp';
 import { generatedPlanSchema } from './schemas';
 import type { DesktopObservation, Plan, ReplanContext } from './types';
 
@@ -51,7 +52,7 @@ export async function requestGeminiPlan({
     ? buildReplanPrompt(requestPrompt, observation, replan)
     : buildPlannerPrompt(requestPrompt, observation);
 
-  const response = await fetchImpl(endpoint, {
+  const response = await fetchWithProviderRetry(fetchImpl, endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

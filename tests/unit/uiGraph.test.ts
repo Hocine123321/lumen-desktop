@@ -105,7 +105,7 @@ describe('ui graph builder', () => {
     expect(first.map((entry) => entry.id)).toEqual(second.map((entry) => entry.id));
   });
 
-  it('filters accessibility targets hidden behind the Lumen window but keeps the scratch field', () => {
+  it('keeps accessibility targets that overlap Lumen bounds so other apps stay targetable', () => {
     const hiddenAx = target({
       label: 'Behind App',
       bounds: { x: 650, y: 430, width: 90, height: 20 }
@@ -121,9 +121,39 @@ describe('ui graph builder', () => {
       scratch,
       excludeRect: { x: 600, y: 400, width: 280, height: 100 }
     });
-    expect(graph.some((entry) => entry.label === 'Behind App')).toBe(false);
+    expect(graph.some((entry) => entry.label === 'Behind App')).toBe(true);
     expect(graph.some((entry) => entry.label === 'Visible App')).toBe(true);
     expect(graph.some((entry) => entry.label === 'Scratch field')).toBe(true);
+  });
+
+  it('ranks window nodes and interactive controls ahead of plain text', () => {
+    const windowNode = target({
+      role: 'window',
+      label: 'Editor',
+      bounds: { x: 0, y: 0, width: 800, height: 600 }
+    });
+    const button = target({
+      role: 'button',
+      label: 'Save',
+      bounds: { x: 60, y: 60, width: 80, height: 30 }
+    });
+    const text = target({
+      role: 'text',
+      label: 'Paragraph',
+      bounds: { x: 60, y: 120, width: 200, height: 24 }
+    });
+    const graph = buildUiGraph({
+      accessibility: [text, button, windowNode],
+      ocr: [],
+      activeWindow,
+      scratch
+    });
+    expect(graph.map((entry) => entry.label)).toEqual([
+      'Scratch field',
+      'Editor',
+      'Save',
+      'Paragraph'
+    ]);
   });
 
   it('drops targets outside the primary display', () => {

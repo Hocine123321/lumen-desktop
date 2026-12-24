@@ -162,9 +162,16 @@ async function startReplanProvider(): Promise<{
       const plan = replan
         ? {
             title: 'Retry OK',
-            summary: 'Click OK after replanning.',
+            summary: 'Focus the target window and click OK after replanning.',
             warnings: [],
             steps: [
+              {
+                kind: 'focus',
+                label: 'Focus the target window',
+                target: { role: 'window', label: 'Lumen X11 target' },
+                requiresApproval: false,
+                risk: 'low'
+              },
               {
                 kind: 'click',
                 label: 'Click the OK button',
@@ -469,6 +476,30 @@ test.describe.serial('Lumen real X11 session', () => {
     await expect(page.getByTestId('observation')).toContainText('OCR: ready');
   });
 
+  test('clicks an AT-SPI target window when Lumen overlaps it', async () => {
+    test.setTimeout(90_000);
+    const { child, exit } = await openAtspiTarget();
+    try {
+      const targetId = await findWindowByTitle('Lumen AT-SPI target');
+      const lumenId = await findLumenWindow();
+      // Place the target directly behind Lumen, then focus Lumen on top so the
+      // observation and click must survive the overlap and bring the target forward.
+      await xdotool(['windowmove', targetId, '760', '320']);
+      await xdotool(['windowraise', lumenId]).catch(() => undefined);
+      await xdotool(['windowactivate', lumenId]).catch(() => undefined);
+      await wait(400);
+      await page.getByTestId('mode-select').selectOption('drive');
+      await page.getByTestId('request-input').fill('Click OK');
+      await page.getByTestId('plan-run').click();
+      await expectExit(exit, 0, 25_000);
+      await expect(page.getByTestId('status')).toHaveText('done', { timeout: 45_000 });
+      const log = page.getByTestId('action-log');
+      await expect(log).toContainText('xdotool click on "OK" (button, accessibility');
+    } finally {
+      await stopTarget(child, exit);
+    }
+  });
+
   test('types into the Lumen scratch field with xdotool and verifies the DOM', async () => {
     test.setTimeout(90_000);
     await page.getByTestId('scratch').fill('');
@@ -510,7 +541,7 @@ test.describe.serial('Lumen real X11 session', () => {
       await expectExit(exit, 103, 10_000);
       await expect(page.getByTestId('status')).toHaveText('done', { timeout: 45_000 });
       const log = page.getByTestId('action-log');
-      await expect(log).toContainText('Replanning (1/2)');
+      await expect(log).toContainText('Replanning (1/4)');
       await expect(log).toContainText('Replan: Retry OK');
       await expect(log).toContainText('xdotool click on "OK"');
       expect(mock.requests.length).toBeGreaterThanOrEqual(2);

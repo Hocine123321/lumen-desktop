@@ -1,9 +1,11 @@
-import type { Plan, ReplanContext } from './types';
+import type { Plan, ReplanContext, StepKind } from './types';
 
-export const MAX_REPLANS = 2;
-export const MAX_REPLAN_STEPS = 4;
-export const MAX_TOTAL_STEPS = 12;
-export const MAX_RESOLUTION_RETRIES = 2;
+export const MAX_REPLANS = 4;
+export const MAX_REPLAN_STEPS = 6;
+export const MAX_TOTAL_STEPS = 30;
+export const MAX_RESOLUTION_RETRIES = 3;
+export const MAX_ACTION_RETRIES = 2;
+export const MAX_VERIFICATION_RETRIES = 1;
 
 export interface LoopBudget {
   replans: number;
@@ -31,6 +33,32 @@ export function decideAfterFailure(input: FailureDecisionInput): FailureDecision
   if (input.kind === 'verification') return input.executed ? 'replan' : 'replan';
   if (input.kind === 'driver') return 'replan';
   return 'replan';
+}
+
+export interface StepRetryInput {
+  kind: FailureKind;
+  executed: boolean;
+  retryIndex: number;
+  requiresApproval: boolean;
+  actionKind: StepKind;
+}
+
+/**
+ * Bounded per-step retries before spending a replan. Resolution already
+ * re-observes inside the resolver, so it gets one outer retry; transient driver
+ * failures get two. Verification retries only repeat low-risk actions, and
+ * never repeat a send/delete that already ran.
+ */
+export function shouldRetryStep(input: StepRetryInput): boolean {
+  if (input.kind === 'fatal') return false;
+  if (input.kind === 'resolution') return input.retryIndex < 1;
+  if (input.kind === 'driver') return input.retryIndex < MAX_ACTION_RETRIES;
+  if (input.kind === 'verification') {
+    if (!input.executed || input.requiresApproval) return false;
+    if (input.actionKind === 'send' || input.actionKind === 'delete') return false;
+    return input.retryIndex < MAX_VERIFICATION_RETRIES;
+  }
+  return false;
 }
 
 export function unexpectedScreenChange(

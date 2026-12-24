@@ -67,6 +67,9 @@ const api: LumenApi = {
   },
   overlayUpdate: (state: OverlayState) =>
     ipcRenderer.invoke('overlay:update', state) as Promise<void>,
+  showWindow: () => ipcRenderer.invoke('window:show') as Promise<void>,
+  focusTargetWindow: (target) =>
+    ipcRenderer.invoke('window:focus', target) as Promise<{ ok: boolean; detail: string }>,
   observe: () => ipcRenderer.invoke('desktop:observe') as Promise<DesktopObservation>,
   resolveTarget: (target: SemanticTarget) =>
     ipcRenderer.invoke('target:resolve', target) as Promise<ResolvedTarget | null>,

@@ -28,6 +28,7 @@ import {
 } from '../shared/schemas';
 import type {
   DesktopObservation,
+  DesktopWindow,
   LivePerceptionState,
   Rect,
   ReplanContext,
@@ -44,8 +45,10 @@ import { observeDesktop, invalidateObservationCache, scratchResolvedTarget } fro
 import { UpdateManager } from './updateManager';
 import { GEMINI_LIVE_WS_BASE, VoiceSession } from './voice';
 import { LiveCaptureService, type CaptureAccess } from './liveCapture';
-import { detectPlatformSession } from './platform';
+import { detectPlatformSession, getPlatformActiveWindow } from './platform';
 import { getSwayWindowByPid, runSwayCommand, swaySocketPath } from './sway';
+import { focusWindowForTarget } from './windowFocus';
+import type { WindowFocusTarget } from '../shared/windowing';
 
 const nativeWayland =
   process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY);
@@ -79,6 +82,7 @@ let voiceSession: VoiceSession | null = null;
 let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
 let ownWindowBoundsCache: Rect | null = null;
+let lastExternalWindow: DesktopWindow | null = null;
 
 const xdotoolDriver = new XdotoolDriver();
 const ydotoolDriver = new YdotoolDriver();
@@ -182,25 +186,107 @@ async function resolveOwnWindowBounds(): Promise<Rect | null> {
   return bounds;
 }
 
+function ownProcessIds(): Set<number> {
+  const ids = new Set<number>([process.pid]);
+  try {
+    for (const metric of app.getAppMetrics()) ids.add(metric.pid);
+  } catch {
+    // Process metrics are best effort; process.pid still excludes the main process.
+  }
+  return ids;
+}
+
+async function ownWindowIsActive(ownPids: Set<number>): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const active = await getPlatformActiveWindow().catch(() => null);
+  if (!active) return false;
+  if (active.pid !== null && ownPids.has(active.pid)) return true;
+  try {
+    if (active.title && active.title === mainWindow.getTitle()) return true;
+  } catch {
+    // Ignore a closing window.
+  }
+  return false;
+}
+
 async function observeForApp(options: {
   profile?: 'full' | 'fast';
   targetHint?: SemanticTarget | null;
 } = {}): Promise<DesktopObservation> {
   const fixture = isFixtureCapture();
-  const excludeRect = !fixture ? await resolveOwnWindowBounds() : null;
-  const excludePids = new Set<number>([process.pid]);
-  try {
-    for (const metric of app.getAppMetrics()) excludePids.add(metric.pid);
-  } catch {
-    // Process metrics are best effort; process.pid still excludes the main process.
+  const profile = options.profile ?? 'full';
+  const platform = detectPlatformSession();
+  const ownPids = ownProcessIds();
+  let temporarilyHidden = false;
+  let hiddenAt = 0;
+  if (
+    !fixture &&
+    platform === 'x11' &&
+    profile === 'full' &&
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible()
+  ) {
+    const ownActive = await ownWindowIsActive(ownPids);
+    if (ownActive) {
+      try {
+        hiddenAt = Date.now();
+        invalidateObservationCache();
+        mainWindow.hide();
+        temporarilyHidden = true;
+        await delay(220);
+      } catch {
+        temporarilyHidden = false;
+      }
+    }
   }
-  return observeDesktop({
-    fixture,
-    excludeRect,
-    excludePids: [...excludePids],
-    capture: capture ?? undefined,
-    profile: options.profile,
-    targetHint: options.targetHint ?? null
+  try {
+    const excludeRect = temporarilyHidden
+      ? null
+      : !fixture
+        ? await resolveOwnWindowBounds()
+        : null;
+    const observation = await observeDesktop({
+      fixture,
+      excludeRect,
+      excludePids: [...ownPids],
+      capture: capture ?? undefined,
+      profile: options.profile,
+      targetHint: options.targetHint ?? null,
+      freshAfter: temporarilyHidden ? hiddenAt : undefined
+    });
+    if (
+      observation.activeWindow &&
+      !(
+        observation.activeWindow.pid !== null &&
+        ownPids.has(observation.activeWindow.pid)
+      )
+    ) {
+      lastExternalWindow = observation.activeWindow;
+    }
+    return observation;
+  } finally {
+    if (temporarilyHidden && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.showInactive();
+    }
+  }
+}
+
+async function focusWindowForApp(
+  target: WindowFocusTarget
+): Promise<{ ok: boolean; detail: string }> {
+  return focusWindowForTarget(target, { ownPids: [...ownProcessIds()] });
+}
+
+async function focusLastExternalWindowForApp(): Promise<{ ok: boolean; detail: string }> {
+  if (!lastExternalWindow) {
+    return { ok: false, detail: 'No previously focused app window is known yet.' };
+  }
+  return focusWindowForApp({
+    app: lastExternalWindow.app,
+    window: lastExternalWindow.title,
+    pid: lastExternalWindow.pid,
+    bounds: lastExternalWindow.bounds
   });
 }
 
@@ -219,6 +305,8 @@ const actionExecutor = new ActionExecutor({
   observe: observeForApp,
   invalidateObservation: invalidateObservationCache,
   focusScratch,
+  focusWindow: focusWindowForApp,
+  focusLastExternalWindow: focusLastExternalWindowForApp,
   scratchTarget: scratchTargetForApp,
   capture: () => captureAccess
 });
@@ -323,6 +411,19 @@ async function focusScratch(): Promise<void> {
   await delay(250);
 }
 
+async function revealMainWindow(): Promise<void> {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  if (detectPlatformSession() === 'wayland' && swaySocketPath()) {
+    const own = await getSwayWindowByPid(process.pid, mainWindow.getTitle()).catch(() => null);
+    if (own) {
+      await runSwayCommand(`[con_id=${own.id}] focus`).catch(() => false);
+    }
+  }
+  mainWindow.focus();
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:get-settings', async () => {
     currentSettings = applyEnvOverrides((await settingsStore?.load()) ?? currentSettings);
@@ -369,6 +470,25 @@ function registerIpc(): void {
   ipcMain.handle('overlay:update', async (_event, input: unknown) => {
     const state = overlayStateSchema.parse(input);
     await overlay?.update(state);
+  });
+
+  ipcMain.handle('window:show', async () => {
+    await revealMainWindow();
+  });
+
+  ipcMain.handle('window:focus', async (_event, input: unknown) => {
+    if (input === null || input === undefined) {
+      return { ok: false, detail: 'No target window was provided.' };
+    }
+    const target = semanticTargetSchema.parse(input);
+    if (!target.app && !target.window && target.role !== 'window') {
+      return { ok: false, detail: 'That target has no app or window scope.' };
+    }
+    return focusWindowForApp({
+      app: target.app,
+      window: target.window ?? (target.role === 'window' ? target.label : undefined),
+      title: target.role === 'window' ? target.label : undefined
+    });
   });
 
   ipcMain.handle('desktop:observe', async () => observeForApp());

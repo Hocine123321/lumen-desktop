@@ -6,7 +6,7 @@ import type {
   ResolvedTarget,
   SemanticTarget
 } from '../shared/types';
-import { truncate } from '../shared/targets';
+import { truncate, normalizeText } from '../shared/targets';
 import { buildUiGraph } from '../shared/uiGraph';
 import { alignWaylandTargets } from '../shared/wayland';
 import { observeAccessibility } from './accessibility';
@@ -21,6 +21,7 @@ const FIXTURE_BOUNDS: Rect = { x: 0, y: 0, width: 960, height: 540 };
 
 let cache: {
   at: number;
+  key: string;
   changeSequence: number;
   observation: DesktopObservation;
 } | null = null;
@@ -36,6 +37,7 @@ export interface ObserveOptions {
   capture?: CaptureAccess;
   profile?: 'full' | 'fast';
   targetHint?: SemanticTarget | null;
+  freshAfter?: number;
 }
 
 export function scratchResolvedTarget(bounds: Rect): ResolvedTarget {
@@ -115,7 +117,10 @@ async function currentSnapshot(options: ObserveOptions): Promise<{
 }> {
   try {
     if (options.capture) {
-      return { ok: true, shot: await options.capture.snapshot() };
+      const shot = options.freshAfter
+        ? await options.capture.snapshotAfter(options.freshAfter, 1200)
+        : await options.capture.snapshot();
+      return { ok: true, shot };
     }
     const shot = await captureScreenshot();
     return {
@@ -131,8 +136,14 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   if (options.fixture) return fixtureObservation();
   const profile = options.profile ?? 'full';
   const captureState = options.capture?.state();
+  const rectKey = options.excludeRect
+    ? `${options.excludeRect.x},${options.excludeRect.y},${options.excludeRect.width},${options.excludeRect.height}`
+    : 'none';
+  const pidKey = [...(options.excludePids ?? [])].sort((a, b) => a - b).join(',');
+  const cacheKey = `${profile}|${rectKey}|${pidKey}|${options.freshAfter ? 'fresh' : 'cached'}`;
   if (
     cache &&
+    cache.key === cacheKey &&
     Date.now() - cache.at <= CACHE_MS &&
     (captureState ? captureState.changeSequence === cache.changeSequence : true)
   ) {
@@ -155,8 +166,8 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
 
   const budgets =
     profile === 'fast'
-      ? { timeBudgetMs: 650, maxNodes: 160, maxTargets: 45 }
-      : { timeBudgetMs: 1800, maxNodes: 220, maxTargets: 30 };
+      ? { timeBudgetMs: 800, maxNodes: 150, maxTargets: 60 }
+      : { timeBudgetMs: 2200, maxNodes: 280, maxTargets: 100 };
   const accessibilityPromise = observeAccessibility({
     excludePids: options.excludePids,
     // Lumen's own processes are excluded by PID; name-based exclusion would
@@ -174,6 +185,12 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   const [accessibility, fullOcrInitial] = await Promise.all([accessibilityPromise, fullOcrPromise]);
   const accessedActiveWindow = accessibility.activeWindow ?? null;
   const activeWindow = (activeWindowFromCompositor ?? accessedActiveWindow) as DesktopWindow | null;
+  const ownPids = new Set(options.excludePids ?? []);
+  const activeIsOwn = Boolean(
+    activeWindow &&
+      ((activeWindow.pid !== null && ownPids.has(activeWindow.pid)) ||
+        normalizeText(activeWindow.app ?? '') === 'lumen')
+  );
   let accessibilityTargets = accessibility.targets;
   if (platform === 'wayland' && accessibilityTargets.length > 0) {
     const swayWindows = await getSwayWindows().catch(() => []);
@@ -208,9 +225,9 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     const activeTargets: ResolvedTarget[] = [];
     if (
       activeWindow &&
+      !activeIsOwn &&
       activeWindow.bounds.width >= 8 &&
-      activeWindow.bounds.height >= 8 &&
-      !(options.excludeRect && centerInside(activeWindow.bounds, options.excludeRect))
+      activeWindow.bounds.height >= 8
     ) {
       const cropRect = screenRectToImageRect(activeWindow.bounds, display, imageSize);
       if (cropRect && cropRect.width * cropRect.height <= shot.width * shot.height * 0.7) {
@@ -224,7 +241,13 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
               height: target.bounds.height
             });
             if (bounds.width < 2 || bounds.height < 2) continue;
-            activeTargets.push({ ...target, bounds });
+            activeTargets.push({
+              ...target,
+              bounds,
+              app: activeWindow.app,
+              window: activeWindow.title,
+              pid: activeWindow.pid
+            });
           }
         } else if (cropResult.notice) {
           ocrNotice = cropResult.notice;
@@ -242,7 +265,17 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
       for (const target of fullResult.targets) {
         const bounds = toScreen(target.bounds);
         if (bounds.width < 2 || bounds.height < 2) continue;
-        fullTargets.push({ ...target, bounds });
+        const attributed =
+          activeWindow && !activeIsOwn && centerInside(bounds, activeWindow.bounds)
+            ? {
+                ...target,
+                bounds,
+                app: activeWindow.app,
+                window: activeWindow.title,
+                pid: activeWindow.pid
+              }
+            : { ...target, bounds };
+        fullTargets.push(attributed);
       }
     } else if (profile === 'fast') {
       const needsFullOcr =
@@ -274,7 +307,11 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     ocr: ocrTargets,
     activeWindow,
     scratch,
-    excludeRect: options.excludeRect ?? null,
+    // Mask OCR text inside Lumen's own window only while Lumen is on top.
+    // Accessibility targets from other apps are kept even when they overlap
+    // Lumen's bounds, and the window focus step brings them forward before
+    // acting.
+    excludeRect: activeIsOwn ? options.excludeRect ?? null : null,
     display
   });
 
@@ -287,6 +324,7 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   };
   cache = {
     at: Date.now(),
+    key: cacheKey,
     changeSequence: captureState?.changeSequence ?? 0,
     observation
   };

@@ -10,12 +10,13 @@ import {
   replanContextFor,
   replanStepLimit,
   scriptedReplanSteps,
+  shouldRetryStep,
   unexpectedScreenChange
 } from '../../src/shared/controlLoop';
 import { getScriptedPlan } from '../../src/shared/scriptedProvider';
 
 describe('control loop policy', () => {
-  it('allows two replans within the total step budget', () => {
+  it('allows bounded replans within the total step budget', () => {
     expect(canReplan({ replans: 0, totalSteps: 0 })).toBe(true);
     expect(canReplan({ replans: MAX_REPLANS, totalSteps: 2 })).toBe(false);
     expect(canReplan({ replans: 0, totalSteps: MAX_TOTAL_STEPS })).toBe(false);
@@ -27,6 +28,72 @@ describe('control loop policy', () => {
     expect(decideAfterFailure({ kind: 'driver', executed: true, budget: { replans: 0, totalSteps: 1 } })).toBe('replan');
     expect(decideAfterFailure({ kind: 'fatal', executed: false, budget: { replans: 0, totalSteps: 1 } })).toBe('error');
     expect(decideAfterFailure({ kind: 'verification', executed: true, budget: { replans: MAX_REPLANS, totalSteps: 2 } })).toBe('error');
+  });
+
+  it('retries transient step failures without repeating risky actions', () => {
+    expect(
+      shouldRetryStep({
+        kind: 'resolution',
+        executed: false,
+        retryIndex: 0,
+        requiresApproval: false,
+        actionKind: 'click'
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryStep({
+        kind: 'resolution',
+        executed: false,
+        retryIndex: 1,
+        requiresApproval: false,
+        actionKind: 'click'
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryStep({
+        kind: 'driver',
+        executed: false,
+        retryIndex: 1,
+        requiresApproval: false,
+        actionKind: 'key'
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryStep({
+        kind: 'driver',
+        executed: false,
+        retryIndex: 2,
+        requiresApproval: false,
+        actionKind: 'key'
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryStep({
+        kind: 'verification',
+        executed: true,
+        retryIndex: 0,
+        requiresApproval: true,
+        actionKind: 'send'
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryStep({
+        kind: 'verification',
+        executed: true,
+        retryIndex: 0,
+        requiresApproval: false,
+        actionKind: 'click'
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryStep({
+        kind: 'fatal',
+        executed: false,
+        retryIndex: 0,
+        requiresApproval: false,
+        actionKind: 'click'
+      })
+    ).toBe(false);
   });
 
   it('detects only forward screen-change sequences between steps', () => {
@@ -69,7 +136,7 @@ describe('control loop policy', () => {
     expect(remainingStepBudget(MAX_TOTAL_STEPS)).toBe(0);
   });
 
-  it('bounds replanned plans to four steps and the remaining total budget', () => {
+  it('bounds replanned plans to the replan step limit and the remaining total budget', () => {
     expect(replanStepLimit(0)).toBe(MAX_REPLAN_STEPS);
     expect(replanStepLimit(MAX_TOTAL_STEPS - 2)).toBe(2);
     expect(replanStepLimit(MAX_TOTAL_STEPS)).toBe(0);

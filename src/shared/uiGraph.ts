@@ -78,8 +78,25 @@ export function targetIsActiveWindowCandidate(
 ): boolean {
   if (!activeWindow) return false;
   if (!centerInside(candidate.bounds, activeWindow.bounds)) return false;
+  const candidateWindow = normalizeText(candidate.window ?? '');
+  const activeTitle = normalizeText(activeWindow.title ?? '');
+  if (
+    candidateWindow &&
+    activeTitle &&
+    (candidateWindow === activeTitle ||
+      candidateWindow.includes(activeTitle) ||
+      activeTitle.includes(candidateWindow))
+  ) {
+    return true;
+  }
   if (!candidate.app || !activeWindow.app) return true;
-  return normalizeText(candidate.app) === normalizeText(activeWindow.app);
+  const candidateApp = normalizeText(candidate.app);
+  const activeApp = normalizeText(activeWindow.app);
+  return (
+    candidateApp === activeApp ||
+    candidateApp.includes(activeApp) ||
+    activeApp.includes(candidateApp)
+  );
 }
 
 function displayVisible(target: ResolvedTarget, display: Rect | null): boolean {
@@ -93,10 +110,7 @@ function displayVisible(target: ResolvedTarget, display: Rect | null): boolean {
 
 export function buildUiGraph(input: UiGraphInput): ResolvedTarget[] {
   const sortedAccessibility = [...input.accessibility]
-    .filter((target) => {
-      if (input.excludeRect && centerInside(target.bounds, input.excludeRect)) return false;
-      return displayVisible(target, input.display ?? null);
-    })
+    .filter((target) => displayVisible(target, input.display ?? null))
     .sort((a, b) => {
       const aActive = targetIsActiveWindowCandidate(a, input.activeWindow) ? 1 : 0;
       const bActive = targetIsActiveWindowCandidate(b, input.activeWindow) ? 1 : 0;
@@ -105,12 +119,28 @@ export function buildUiGraph(input: UiGraphInput): ResolvedTarget[] {
   const kept: ResolvedTarget[] = [input.scratch, ...sortedAccessibility];
   for (const source of [input.ocr, input.vision ?? []]) {
     for (const target of source) {
+      // Only mask OCR text inside Lumen's own window when Lumen is actually on
+      // top (the caller passes excludeRect only then). Accessibility targets
+      // are already filtered by Lumen's PID and must survive overlap so the
+      // planner can target windows behind Lumen's bounds.
       if (input.excludeRect && centerInside(target.bounds, input.excludeRect)) continue;
       if (!displayVisible(target, input.display ?? null)) continue;
       if (duplicatesExisting(target, kept)) continue;
       kept.push(target);
     }
   }
+  const interactiveRoles = new Set([
+    'button',
+    'link',
+    'menuItem',
+    'textField',
+    'checkbox',
+    'radio',
+    'tab',
+    'comboBox',
+    'listItem',
+    'scrollBar'
+  ]);
   const ranked = kept
     .map((target, order) => {
       const isScratch = target === input.scratch;
@@ -119,12 +149,14 @@ export function buildUiGraph(input: UiGraphInput): ResolvedTarget[] {
       if (isScratch) rank += 1000;
       if (active) rank += 100;
       if (target.source === 'accessibility') rank += 20;
-      if (target.enabled === false) rank -= 5;
+      if (target.role === 'window') rank += 30;
+      if (interactiveRoles.has(target.role)) rank += 12;
+      if (target.enabled === false) rank -= 15;
       if (target.focused) rank += 8;
       return { target, order, rank };
     })
     .sort((a, b) => b.rank - a.rank || a.order - b.order)
-    .slice(0, Math.max(1, input.limit ?? 90))
+    .slice(0, Math.max(1, input.limit ?? 120))
     .map(({ target }) => ({ ...target, id: targetStableId(target) }));
   return ranked;
 }

@@ -30,6 +30,7 @@ export type SemanticRole =
 
 export type StepKind =
   | 'highlight'
+  | 'focus'
   | 'click'
   | 'type'
   | 'key'
@@ -334,6 +335,7 @@ export interface ResolvedTarget {
   text?: string;
   app?: string;
   window?: string;
+  pid?: number | null;
   bounds: Rect;
   source: 'accessibility' | 'ocr' | 'vision';
   confidence: number;
@@ -418,6 +420,8 @@ export interface LumenApi {
   captureWorkerError(message: string): void;
   captureWorkerState(state: 'ready' | 'stopped'): void;
   overlayUpdate(state: OverlayState): Promise<void>;
+  showWindow(): Promise<void>;
+  focusTargetWindow(target: SemanticTarget): Promise<{ ok: boolean; detail: string }>;
   observe(): Promise<DesktopObservation>;
   resolveTarget(target: SemanticTarget): Promise<ResolvedTarget | null>;
   executeAction(step: PlanStep): Promise<ActionResult>;

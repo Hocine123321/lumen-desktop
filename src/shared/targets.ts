@@ -92,6 +92,8 @@ export function describeAction(step: PlanStep): string {
   switch (step.kind) {
     case 'highlight':
       return step.target ? `highlight ${describeTarget(step.target)}` : 'highlight the screen';
+    case 'focus':
+      return `focus ${describeTarget(step.target)}`;
     case 'click':
       return `click ${describeTarget(step.target)}`;
     case 'type': {

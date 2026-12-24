@@ -346,12 +346,12 @@ async function discoverActiveWindow(
       : null;
     return { activeWindow: cachedWindow, activeDest };
   }
-  const limitedApps = appInfos.slice(0, 6);
+  const limitedApps = appInfos.slice(0, 12);
   const roots = await Promise.all(
     limitedApps.map(async (app) => {
       const children = await readChildren(bus, app.dest, app.path);
       rootCache.set(app.dest, children);
-      return { app, children: children.slice(0, 3) };
+      return { app, children: children.slice(0, 4) };
     })
   );
   const checks = roots.flatMap(({ app, children }) =>
@@ -406,13 +406,13 @@ export async function observeAccessibility(
   }
 
   const started = Date.now();
-  const timeBudgetMs = options.timeBudgetMs ?? 2000;
-  const maxNodes = options.maxNodes ?? 220;
-  const maxTargets = options.maxTargets ?? 60;
+  const timeBudgetMs = options.timeBudgetMs ?? 2400;
+  const maxNodes = options.maxNodes ?? 320;
+  const maxTargets = options.maxTargets ?? 90;
   const activePid = options.activePid ?? null;
   const excludedPids = new Set(options.excludePids ?? []);
   const excludeApps = new Set(
-    (options.excludeApps ?? ['lumen', 'electron']).map((name) => normalizeText(name))
+    (options.excludeApps ?? ['lumen']).map((name) => normalizeText(name))
   );
 
   let bus!: MessageBus;
@@ -443,7 +443,7 @@ export async function observeAccessibility(
   }
 
   const appInfos: AppInfo[] = [];
-  const appPairs = registryApps.slice(0, 12);
+  const appPairs = registryApps.slice(0, 24);
   const infoResults = await Promise.all(
     appPairs.map(async ([dest, path]) => {
       const [name, pid] = await Promise.all([
@@ -476,7 +476,8 @@ export async function observeAccessibility(
   const visited = new Set<string>();
   let visitedNodes = 0;
   let truncated = false;
-  let activeWindow: DesktopWindow | null = activeWindowCache?.window ?? null;
+  let activeWindow: DesktopWindow | null =
+    activePid === null ? activeWindowCache?.window ?? null : null;
   let activeDest: string | null = null;
   const rootCache = new Map<string, Array<[string, string]>>();
   if (activePid === null) {
@@ -490,11 +491,51 @@ export async function observeAccessibility(
     }
   }
 
-  for (const app of appInfos) {
-    if (targets.length >= maxTargets || Date.now() - started > timeBudgetMs) {
+  const rolePriority = (role: ResolvedTarget['role']): number => {
+    if (role === 'window') return 100;
+    if (role === 'button' || role === 'link' || role === 'menuItem') return 85;
+    if (
+      role === 'textField' ||
+      role === 'checkbox' ||
+      role === 'radio' ||
+      role === 'tab' ||
+      role === 'comboBox' ||
+      role === 'listItem'
+    ) {
+      return 80;
+    }
+    if (role === 'scrollBar') return 55;
+    if (role === 'other') return 30;
+    return 10;
+  };
+
+  for (let appIndex = 0; appIndex < appInfos.length; appIndex += 1) {
+    const app = appInfos[appIndex];
+    const remainingApps = Math.max(1, appInfos.length - appIndex);
+    const remainingTime = timeBudgetMs - (Date.now() - started);
+    if (targets.length >= maxTargets || remainingTime <= 0) {
       truncated = true;
       break;
     }
+    if (visitedNodes >= maxNodes) {
+      truncated = true;
+      break;
+    }
+    const isActiveApp = activePid !== null && app.pid === activePid;
+    const activeFactor = isActiveApp ? 1.5 : 1;
+    const shareBase = Math.floor(remainingTime / remainingApps);
+    const share = Math.max(200, Math.floor(shareBase * activeFactor));
+    const appDeadline = Date.now() + Math.min(remainingTime, share);
+    const nodeShare = Math.max(
+      30,
+      Math.floor(Math.floor((maxNodes - visitedNodes) / remainingApps) * activeFactor)
+    );
+    const appNodeLimit = Math.min(maxNodes - visitedNodes, nodeShare);
+    const targetShare = Math.max(
+      5,
+      Math.floor(Math.floor((maxTargets - targets.length) / remainingApps) * activeFactor)
+    );
+    let appTargetLimit = Math.max(4, Math.min(30, targetShare));
     const appLabel = app.appName || 'Unknown app';
     const rootChildren = rootCache.get(app.dest) ?? (await readChildren(bus, app.dest, app.path));
     const queue: QueueItem[] = rootChildren.map(([dest, path]) => ({
@@ -503,18 +544,14 @@ export async function observeAccessibility(
       depth: 1
     }));
     let appNodes = 0;
+    const appCandidates: ResolvedTarget[] = [];
 
     while (queue.length > 0) {
-      if (targets.length >= maxTargets) {
+      if (visitedNodes >= maxNodes || appNodes >= appNodeLimit || queue.length > 600) {
         truncated = true;
         break;
       }
-      if (
-        Date.now() - started > timeBudgetMs ||
-        visitedNodes >= maxNodes ||
-        appNodes >= 140 ||
-        queue.length > 600
-      ) {
+      if (Date.now() > appDeadline || Date.now() - started > timeBudgetMs) {
         truncated = true;
         break;
       }
@@ -557,27 +594,25 @@ export async function observeAccessibility(
       }
 
       if (showing && visible && bounds && item.depth > 0 && label.length >= 1) {
-        if (targets.length < maxTargets) {
-          const enabled = states.length > 0 ? states.includes(STATE_ENABLED) : undefined;
-          targets.push({
-            role: semanticRole,
-            rawRole: roleRaw,
-            label: truncate(label, 160),
-            text: descValue && descValue !== label ? truncate(descValue, 200) : undefined,
-            app: appLabel,
-            window: windowName,
-            bounds,
-            source: 'accessibility',
-            confidence: 0.9,
-            enabled,
-            focused: states.includes(STATE_FOCUSED) || undefined,
-            selected: states.includes(STATE_SELECTED) || undefined,
-            checked:
-              semanticRole === 'checkbox' || semanticRole === 'radio'
-                ? states.includes(STATE_CHECKED)
-                : undefined
-          });
-        }
+        appCandidates.push({
+          role: semanticRole,
+          rawRole: roleRaw,
+          label: truncate(label, 160),
+          text: descValue && descValue !== label ? truncate(descValue, 200) : undefined,
+          app: appLabel,
+          window: windowName,
+          pid: app.pid,
+          bounds,
+          source: 'accessibility',
+          confidence: 0.9,
+          enabled: states.length > 0 ? states.includes(STATE_ENABLED) : undefined,
+          focused: states.includes(STATE_FOCUSED) || undefined,
+          selected: states.includes(STATE_SELECTED) || undefined,
+          checked:
+            semanticRole === 'checkbox' || semanticRole === 'radio'
+              ? states.includes(STATE_CHECKED)
+              : undefined
+        });
       }
 
       const rawRoleLower = roleRaw.trim().toLowerCase();
@@ -593,6 +628,22 @@ export async function observeAccessibility(
           });
         }
       }
+    }
+
+    appCandidates.sort(
+      (a, b) =>
+        rolePriority(b.role) - rolePriority(a.role) ||
+        a.bounds.y - b.bounds.y ||
+        a.bounds.x - b.bounds.x
+    );
+    for (const candidate of appCandidates) {
+      if (targets.length >= maxTargets) {
+        truncated = true;
+        break;
+      }
+      if (appTargetLimit <= 0) break;
+      targets.push(candidate);
+      appTargetLimit -= 1;
     }
   }
 

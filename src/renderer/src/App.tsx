@@ -14,6 +14,8 @@ import {
   type ScenarioId
 } from '../../shared/scriptedProvider';
 import {
+  MAX_ACTION_RETRIES,
+  MAX_REPLANS,
   MAX_TOTAL_STEPS,
   boundReplanPlan,
   canReplan,
@@ -21,7 +23,7 @@ import {
   replanContextFor,
   replanStepLimit,
   scriptedReplanSteps,
-  unexpectedScreenChange,
+  shouldRetryStep,
   type FailureKind
 } from '../../shared/controlLoop';
 import {
@@ -487,6 +489,17 @@ export default function App() {
       }
       let target: ResolvedTarget | null = null;
       if (step.target) {
+        if (
+          !isScratchTarget(step.target) &&
+          (step.target.app || step.target.window || step.target.role === 'window')
+        ) {
+          try {
+            await window.lumen.focusTargetWindow(step.target);
+            await wait(120);
+          } catch (error) {
+            addLog('warn', `Could not focus the highlight window: ${errorMessage(error)}`);
+          }
+        }
         try {
           target = await window.lumen.resolveTarget(step.target);
         } catch (error) {
@@ -596,21 +609,6 @@ export default function App() {
     const effectiveMode = modeOverride ?? session.mode;
     for (let index = startIndex; index < plan.steps.length; index += 1) {
       if (stoppedRef.current) return;
-      if (index > startIndex && perceptionBaselineRef.current !== null) {
-        const currentPerception = await window.lumen.perceptionState().catch(() => null);
-        if (
-          currentPerception &&
-          unexpectedScreenChange(
-            perceptionBaselineRef.current,
-            currentPerception.changeSequence
-          )
-        ) {
-          addLog('warn', 'Desktop changed since the last step; replanning the remaining steps.');
-          await replanFlowRef.current('The desktop changed between steps.', null, effectiveMode);
-          return;
-        }
-      }
-      if (stoppedRef.current) return;
       if (totalStepsRef.current >= MAX_TOTAL_STEPS) {
         const message = `Step budget exhausted after ${totalStepsRef.current} steps.`;
         addLog('error', message);
@@ -632,7 +630,33 @@ export default function App() {
       }
       await wait(120);
       if (stoppedRef.current) return;
-      const outcome = await handleStep(step, effectiveMode);
+      let outcome = await handleStep(step, effectiveMode);
+      let retryIndex = 0;
+      while (
+        !outcome.ok &&
+        !stoppedRef.current &&
+        shouldRetryStep({
+          kind: outcome.kind ?? 'verification',
+          executed: outcome.executed === true,
+          retryIndex,
+          requiresApproval: requiresApproval(step),
+          actionKind: step.kind
+        })
+      ) {
+        if (totalStepsRef.current >= MAX_TOTAL_STEPS) break;
+        totalStepsRef.current += 1;
+        retryIndex += 1;
+        addLog(
+          'warn',
+          `Retrying "${truncate(step.label, 60)}" (${retryIndex}/${MAX_ACTION_RETRIES}): ${truncate(
+            outcome.failure ?? 'step failed',
+            140
+          )}`
+        );
+        await wait(300 * retryIndex);
+        if (stoppedRef.current) return;
+        outcome = await handleStep(step, effectiveMode);
+      }
       if (stoppedRef.current) return;
       if (!outcome.ok) {
         const failure = outcome.failure ?? 'Step failed.';
@@ -696,7 +720,7 @@ export default function App() {
     dispatch({ type: 'START_REPLAN' });
     addLog(
       'warn',
-      `Replanning (${replanCountRef.current + 1}/2): ${truncate(reason, 160)}`
+      `Replanning (${replanCountRef.current + 1}/${MAX_REPLANS}): ${truncate(reason, 160)}`
     );
     try {
       await ensureCapture();
@@ -1706,6 +1730,12 @@ export default function App() {
   useEffect(() => {
     void window.lumen.sessionActivity(sessionActive).catch(() => undefined);
   }, [sessionActive]);
+
+  useEffect(() => {
+    if (['awaiting_approval', 'done', 'error', 'stopped'].includes(session.status)) {
+      void window.lumen.showWindow().catch(() => undefined);
+    }
+  }, [session.status]);
 
   const approvalStep = session.plan?.steps.find((step) => requiresApproval(step)) ?? null;
 

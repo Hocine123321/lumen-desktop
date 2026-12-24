@@ -1,5 +1,6 @@
 import { DEFAULT_OPENCODE_MODEL, OPENCODE_CHAT_ENDPOINT, OPENCODE_MODELS_ENDPOINT } from './opencode';
 import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
+import { fetchWithProviderRetry } from './providerHttp';
 import { generatedPlanSchema } from './schemas';
 import type { DesktopObservation, OpenCodeModel, Plan, ReplanContext } from './types';
 
@@ -102,7 +103,7 @@ export async function requestOpenCodePlan({
   const instructions = replan
     ? buildReplanPrompt(requestPrompt, observation, replan)
     : buildPlannerPrompt(requestPrompt, observation);
-  const response = await fetchImpl(OPENCODE_CHAT_ENDPOINT, {
+  const response = await fetchWithProviderRetry(fetchImpl, OPENCODE_CHAT_ENDPOINT, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

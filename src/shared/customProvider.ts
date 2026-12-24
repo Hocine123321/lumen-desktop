@@ -1,6 +1,7 @@
 import { isValidHeaderName, isValidHeaderValue } from './customProviderHeaders';
 import { resolveCustomEndpoint } from './customProviderEndpoint';
 import { buildPlannerPrompt, buildReplanPrompt } from './plannerPrompt';
+import { fetchWithProviderRetry } from './providerHttp';
 import { generatedPlanSchema } from './schemas';
 import type {
   CustomProviderConnection,
@@ -118,7 +119,7 @@ async function sendCustomRequest(
   test: boolean,
   fetchImpl: typeof fetch
 ): Promise<Response> {
-  return fetchImpl(prepared.endpoint, {
+  return fetchWithProviderRetry(fetchImpl, prepared.endpoint, {
     method: 'POST',
     headers: prepared.headers,
     body: JSON.stringify(buildBody(profile, prepared.model, prompt, test))

@@ -31,6 +31,7 @@ export const resolvedTargetSchema = z.object({
   text: z.string().max(1000).optional(),
   app: z.string().max(200).optional(),
   window: z.string().max(400).optional(),
+  pid: z.number().int().nullable().optional(),
   bounds: rectSchema,
   source: z.enum(['accessibility', 'ocr', 'vision']),
   confidence: z.number().min(0).max(1),
@@ -78,7 +79,7 @@ export const verificationSchema = z.object({
 
 export const planStepSchema = z.object({
   id: z.string().min(1).max(80),
-  kind: z.enum(['highlight', 'click', 'type', 'key', 'scroll', 'send', 'delete', 'wait']),
+  kind: z.enum(['highlight', 'focus', 'click', 'type', 'key', 'scroll', 'send', 'delete', 'wait']),
   label: z.string().min(1).max(200),
   target: semanticTargetSchema.optional(),
   text: z.string().max(500).optional(),
@@ -145,7 +146,7 @@ export const driverActionSchema = z.discriminatedUnion('type', [
 ]);
 
 export const generatedPlanStepSchema = z.object({
-  kind: z.enum(['highlight', 'click', 'type', 'key', 'scroll', 'send', 'delete', 'wait']),
+  kind: z.enum(['highlight', 'focus', 'click', 'type', 'key', 'scroll', 'send', 'delete', 'wait']),
   label: z.string().min(1).max(180),
   target: semanticTargetSchema.optional(),
   text: z.string().max(500).optional(),

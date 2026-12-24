@@ -139,7 +139,7 @@ export function parseOcrTsv(tsv: string): ResolvedTarget[] {
 
   return targets
     .sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x)
-    .slice(0, 80);
+    .slice(0, 120);
 }
 
 export async function ocrImage(image: Electron.NativeImage): Promise<OcrResult> {

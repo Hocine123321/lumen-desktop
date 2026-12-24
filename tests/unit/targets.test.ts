@@ -34,6 +34,14 @@ describe('shared target helpers', () => {
     expect(describeAction({ id: '2', kind: 'type', label: 'Type', text: 'hello' })).toContain(
       'hello'
     );
+    expect(
+      describeAction({
+        id: '3',
+        kind: 'focus',
+        label: 'Focus',
+        target: { role: 'window', label: 'Chrome', app: 'chrome' }
+      })
+    ).toContain('focus window "Chrome"');
     expect(describeVerification({ kind: 'changed' })).toBe('screen changes');
     expect(
       describeVerification({ kind: 'targetText', text: 'hello' })
