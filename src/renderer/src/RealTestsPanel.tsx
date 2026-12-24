@@ -304,7 +304,6 @@ export default function RealTestsPanel({
     >
       <header className="tests-head">
         <div>
-          <span className="section-label">Tests &amp; logs</span>
           <h1>Real-world tests</h1>
           <p className="workspace-lead">
             Exercise Lumen end to end with your selected live AI planner and the real desktop.
@@ -411,7 +410,6 @@ export default function RealTestsPanel({
               >
                 <header className="test-card-head">
                   <div>
-                    <span className="section-label">Real-world test</span>
                     <h2>{test.title}</h2>
                   </div>
                   <span
@@ -470,7 +468,6 @@ export default function RealTestsPanel({
 
       <section className="settings-card click-target-card" aria-label="Click target">
         <div>
-          <span className="section-label">Safe click target</span>
           <h2>Click target</h2>
           <p>
             The <strong>AI clicks the Test button</strong> test asks the planner to click this
@@ -497,7 +494,6 @@ export default function RealTestsPanel({
       <section className="settings-card diagnostics-panel" aria-label="Diagnostic logs">
         <header className="diagnostics-head">
           <div>
-            <span className="section-label">Diagnostics</span>
             <h2>Activity logs</h2>
             <p>
               Local log of planning, observation, actions, capture, window focus, and tests. API

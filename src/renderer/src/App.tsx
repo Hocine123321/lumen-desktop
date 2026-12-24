@@ -2023,7 +2023,6 @@ export default function App() {
           </span>
           <div className="brand-copy">
             <span className="brand-name">Lumen</span>
-            <span className="brand-sub">Desktop control desk</span>
           </div>
         </div>
 
@@ -2113,8 +2112,7 @@ export default function App() {
             <aside className="session-sidebar" aria-label="Session controls">
               <div className="sidebar-head">
                 <div>
-                  <span className="section-label">Session</span>
-                  <h2 className="sidebar-title">Control desk</h2>
+                  <h2 className="sidebar-title">Session</h2>
                 </div>
                 <button
                   type="button"
@@ -2401,7 +2399,6 @@ export default function App() {
             <section className="session-workspace" aria-label="Plan and transcript">
               <header className="workspace-head">
                 <div>
-                  <span className="section-label">Plan a session</span>
                   <h1>What should Lumen do?</h1>
                   <p className="workspace-lead">
                     Describe one task in plain language. Lumen looks at your screen, makes a
@@ -2453,7 +2450,6 @@ export default function App() {
                     />
                   </span>
                   <div className="setup-copy">
-                    <span className="section-label">Quick setup</span>
                     <h2>
                       {provider === 'gemini'
                         ? 'Add a Gemini key to start'
@@ -3110,7 +3106,6 @@ export default function App() {
           >
             <header className="settings-head">
               <div>
-                <span className="section-label">Settings</span>
                 <h1>Set up Lumen</h1>
                 <p className="workspace-lead">
                   Add a planner key and adjust how Lumen behaves. Everything stays on this
