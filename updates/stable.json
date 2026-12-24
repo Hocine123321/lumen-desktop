@@ -1,40 +1,40 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "version": "0.34.0",
-  "tag": "v0.34.0",
-  "publishedAt": "2026-12-24T15:34:05.058Z",
+  "version": "0.35.0",
+  "tag": "v0.35.0",
+  "publishedAt": "2026-12-24T16:02:01.061Z",
   "rolloutPercent": 100,
   "rollback": false,
   "notes": "",
-  "artifactPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3D4fZXWWH0H/zGglJwMBTkp1gPsGEcHDgMD64Z4hVFk=\n-----END PUBLIC KEY-----\n",
-  "artifactKeyId": "sha256:b961a5d04f94cc8d",
+  "artifactPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAndLDFJlK3RYZRSRRylD1s62OljYDmbU/9mUHdBqdRC8=\n-----END PUBLIC KEY-----\n",
+  "artifactKeyId": "sha256:4f7f9ff20137d05e",
   "artifacts": [
     {
       "name": "Lumen-x86_64.AppImage",
       "kind": "appimage",
       "arch": "x64",
-      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.34.0/Lumen-x86_64.AppImage",
-      "size": 130139346,
-      "sha256": "ceb9079363d6ee2353510f9939ff0b68019d8d3e84f06477245d23154e2edcad",
-      "sha512": "d6c0e3733802c816f7d4cb7e03f909ef8749f50bd2cbd511a639b408103f66b7d62849e6a0d49ea364606611d9676f8b58aebd6b4d3c402ee52a7a8919f4a4ed",
-      "signature": "DiMKlUgrDUTHHCvqOU2EKN0HlBsGN5J+coeuTOgxMGRo7HjYWg1zcPGN8rcq96e+Wr1izLqvyCdMN0FAQvz1BQ=="
+      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.35.0/Lumen-x86_64.AppImage",
+      "size": 130139337,
+      "sha256": "4779833a6828af22425f0c076bedaec025b65bd43ffc9c714823ae2141dad389",
+      "sha512": "c7cbb5d4b864b7806760be880fc79d3b823b5d457f6cc79c566c7c01c51364249f2c0fab91d2997dad3776e09f3305d94c4e926ba75ad0f324eb88d73844ac6c",
+      "signature": "lJxuA9pVbPY5VlFUelwC/ZfxuBxmqLsOzgXNNutumN4zxa21URWJ7vykuFWNRaGDR+6n4jzoIC6MUfNQue3qCA=="
     },
     {
       "name": "lumen_amd64.deb",
       "kind": "deb",
       "arch": "x64",
-      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.34.0/lumen_amd64.deb",
-      "size": 103050148,
-      "sha256": "296f39537981fe89f438cc668ab43b8920967ce8cd89251f66b79517211d31e0",
-      "sha512": "046bdaedda58d8bf768db9467494438346a62b3d76bcfda1c8b647943ea962df6d484967241e1be3dbd0bd7ad4f86a1776c44dc715106eaffa616b55f555c8fb",
-      "signature": "3d/xaNF3b6co9oLX2gu94DsYsQWi433VkuxH8B5RA9Jf+LQV8KjVPZhdc1NKvCBXNkI9QYXoDU5ZA10ocwIgCA=="
+      "url": "https://github.com/Hocine123321/lumen-desktop/releases/download/v0.35.0/lumen_amd64.deb",
+      "size": 103050640,
+      "sha256": "def9f86b9a317f2934276f85ce77e7349604159c9b3d098810702d9702637001",
+      "sha512": "c941d9da2ca194cf3bb856d519173ba8308558389064cd1d15cae5d4b187e8d33f43bee7537d8af32abed16e802ad83f4155f0b812288e396077c711aa04dec5",
+      "signature": "p8DDVt37JL6MmHYKKpq/3HLA26rVxKpriN9Qj0Kb8wP/iEwOQoJ796nOo8y1sPg84eCoYIm/pC1RRrs7kVpwCw=="
     }
   ],
   "manifestSignature": {
     "algorithm": "ed25519",
-    "keyId": "sha256:b961a5d04f94cc8d",
-    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3D4fZXWWH0H/zGglJwMBTkp1gPsGEcHDgMD64Z4hVFk=\n-----END PUBLIC KEY-----\n",
-    "signature": "2HpqEpC4r1kLgDVWtL0Zmpm1vDo57Dn6pfrtO7OCnzB9gaZoKMlHvn1ouWooqXMX+Mfxj9XkjeJ24bkpJAE0Cw=="
+    "keyId": "sha256:4f7f9ff20137d05e",
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAndLDFJlK3RYZRSRRylD1s62OljYDmbU/9mUHdBqdRC8=\n-----END PUBLIC KEY-----\n",
+    "signature": "+f9KQdaMQzbutA7qCnTZP1hVwnVUeAAe/gsq1MS++Pnif/BhS0ucVHN68yAYQXfdrYFAte3OIaQeb9OdJ+FKDQ=="
   }
 }
