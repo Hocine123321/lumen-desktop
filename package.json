@@ -1,6 +1,6 @@
 {
   "name": "lumen-desktop",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "private": true,
   "description": "Lumen — a Linux Electron prototype for real-time desktop control with a click-through overlay.",
   "author": "Hocine123321",
