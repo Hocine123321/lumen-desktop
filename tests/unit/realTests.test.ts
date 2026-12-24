@@ -115,7 +115,7 @@ describe('real-world test prompts and tokens', () => {
   it('builds unique tokens with the expected prefix', () => {
     const token = realTestToken('lumen test', () => 0.1);
     expect(token).toMatch(/^lumen test [a-z]+ \d{4}$/);
-    expect(realTestToken('x', () => 0.999)).toMatch(/^x [a-z]+ 9999$/);
+    expect(realTestToken('x', () => 0.99999)).toMatch(/^x [a-z]+ 9999$/);
   });
 
   it('includes the token or window title in test prompts', () => {
