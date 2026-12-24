@@ -22,8 +22,9 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 - **Scripted test mode:** keep deterministic plans for tests and offline demos (`LUMEN_PROVIDER=scripted` or the Offline demo planner).
 - Read-only / dry-run / drive modes; prompt-injection warning; session timer; structured action log; scripted demos and driver smoke test.
 - **Voice steering:** push-to-talk and continuous microphone input through Gemini Live 1 (using the saved Gemini API key or `GEMINI_API_KEY`), with visible Connecting/Listening/Speaking/Muted/Error states, live user and model transcripts, mute, barge-in that stops playback when you speak, and an explicit **Stop voice** control. Spoken requests enter the Task field and use the same observe → plan → approval → execute path; raw audio is never written to disk.
-- Signed Linux releases: Ed25519 signatures on the AppImage, deb, checksums, provenance, and channel manifests, plus GitHub build-provenance attestations.
+- Signed Linux releases: Ed25519 signatures on the AppImage, deb, checksums, provenance, and channel manifests, plus GitHub build-provenance attestations and release notes generated from commits since the previous tag.
 - Stable/beta update channels with staged rollout, signed AppImage self-updates, verified deb downloads, rollback, and a post-update health check; updates pause during active sessions.
+- **Updates center and What's New:** Product mode shows an always-visible top-bar Updates indicator and a dismissible Session banner; the Updates center dialog offers Check for updates, one-click Update &amp; restart, Restart now, Roll back, signed What's New release notes, and persisted update history. Lab mode keeps Settings → Updates with the same What's New and History sections. Auto-update off still runs a check-only pass at startup so notes and the indicator populate without downloading.
 - GitHub Actions CI, signed Linux installer builds (`AppImage` + `.deb`), per-commit automatic releases (`0.2.0`, `0.3.0`, …), and release/channel workflows.
 
 ## Run it
@@ -78,8 +79,8 @@ The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, 
 
 The top bar has a **Product / Lab** switch, remembered between launches:
 
-- **Product** is the shipping-ready workspace. It keeps the clean task composer, plan, activity feed, approvals, voice steering, providers, and updates, while hiding lab-only chrome: the **Tests & logs** tab, raw observation panel, internal log lines, scripted demos and offline planner option, driver/fixture selector, driver smoke test, platform note, and capture/perception telemetry.
-- **Lab** is for testing and diagnosis. It adds **Tests & logs** (real-world tests and diagnostic logs), the raw observation panel and full transcript, scripted demos, the driver selector (including fixture), driver smoke test, and capture/perception telemetry.
+- **Product** is the shipping-ready workspace. It keeps the clean task composer, plan, activity feed, approvals, voice steering, providers, and updates — including the top-bar **Updates** indicator, the Session update banner, and the **Updates center** dialog with signed What's New, update history, and one-click **Update & restart** — while hiding lab-only chrome: the **Tests & logs** tab, raw observation panel, internal log lines, scripted demos and offline planner option, driver/fixture selector, driver smoke test, platform note, and capture/perception telemetry.
+- **Lab** is for testing and diagnosis. It adds **Tests & logs** (real-world tests and diagnostic logs), the raw observation panel and full transcript, scripted demos, the driver selector (including fixture), driver smoke test, and capture/perception telemetry; Settings → Updates keeps the channel/auto-update controls plus What's New and update history.
 
 ## Use the live session
 
@@ -160,18 +161,20 @@ Release and package workflows run `scripts/sign-release.mjs` after `pnpm dist:li
 - writes `SHA256SUMS.txt`, its signature, `provenance.json`, its signature, and the public key;
 - builds and signs a `stable.json` or `beta.json` channel manifest with artifact URLs, sizes, hashes, signatures, rollout percentage, and notes.
 
-Set the repository secret `LUMEN_SIGNING_PRIVATE_KEY` to a PKCS#8 Ed25519 private key PEM for a persistent signer. Without it, workflows use an ephemeral key for that run and publish the public key with the release. A pre-release tag such as `v0.2.0-beta.1` publishes the `beta` channel; normal tags publish `stable`. On every push to `main`, the release workflow bumps the minor version, commits the package version, builds, signs, attests, and publishes a new GitHub Release with its channel feed. The release workflow also creates a GitHub build-provenance attestation for the installers, checksums, and provenance.
+Set the repository secret `LUMEN_SIGNING_PRIVATE_KEY` to a PKCS#8 Ed25519 private key PEM for a persistent signer. Without it, workflows use an ephemeral key for that run and publish the public key with the release. A pre-release tag such as `v0.2.0-beta.1` publishes the `beta` channel; normal tags publish `stable`. On every push to `main`, the release workflow bumps the minor version, commits the package version, builds, signs, attests, and publishes a new GitHub Release with its channel feed. Release notes are generated from commits between the previous reachable `v*` tag and the release commit by `scripts/generate-release-notes.mjs` (release-bot/version/channel commits and merge commits skipped, fallback maintenance note, capped at 4000 characters), passed to `sign-release.mjs --notes-file`, embedded in provenance and the signed manifest, and used as the GitHub Release body. The release workflow also creates a GitHub build-provenance attestation for the installers, checksums, and provenance.
 
 ### Update channels, staged rollout, and rollback
 
-The app reads `${channel}.json` from the default feed `https://raw.githubusercontent.com/Hocine123321/lumen-desktop/main/updates/`. Release publishing commits `updates/<channel>.json` to `main`; the **Update channel** workflow (manual dispatch) can promote any signed release to stable or beta, change the rollout percentage, or publish an older signed release as a rollback. Rollout eligibility is bucketed deterministically from the install ID, channel, and version, so partial rollouts reach a stable share of installs. Rollback manifests bypass the rollout percentage.
+The app reads `${channel}.json` from the default feed `https://raw.githubusercontent.com/Hocine123321/lumen-desktop/main/updates/`. Release publishing commits `updates/<channel>.json` to `main`; the **Update channel** workflow (manual dispatch) can promote any signed release to stable or beta, change the rollout percentage, or publish an older signed release as a rollback. Rollout eligibility is bucketed deterministically from the install ID, channel, and version, so partial rollouts reach a stable share of installs. Rollback manifests bypass the rollout percentage. Leaving the channel workflow `notes` input blank preserves the signed release notes carried forward from provenance; entering notes overrides them for that channel manifest.
 
-In the app, open **Settings → Updates**. Choose **Stable** or **Beta** and save settings; auto-update can be enabled or disabled.
+In the app, open **Settings → Updates**, or in Product mode use the top-bar **Updates** indicator or the Session update banner to open the **Updates center** dialog. Choose **Stable** or **Beta** and save settings; auto-update can be enabled or disabled (when off, Lumen still runs a check-only pass at startup so the indicator and What's New populate without downloading).
 
 - **Check for updates** verifies the signed manifest and compares versions.
+- **Update & restart** (Updates center / banner) installs the verified update and restarts automatically when no session is active; the Settings **Install** action installs only, and `.deb` builds stop at a verified package download with the package-manager message.
 - **Install** verifies size, SHA-256, SHA-512, and the Ed25519 artifact signature before replacing the AppImage atomically. The previous AppImage is kept as `<app>.previous`.
 - Updates never install or roll back while a session is active (enforced by the main process; auto-update waits for the session to end).
 - On the next launch after an AppImage update, a post-update health check requires the main window to load, the renderer to report ready, and the app to stay up. Repeated failures or a timeout roll back to the previous AppImage and relaunch it.
+- **What's New** renders signed release notes from the verified channel manifest as plain text; verified feed metadata is persisted so notes survive restarts and offline checks, and are cleared when the channel changes. **History** lists recent installs, verified downloads, health checks, and rollbacks newest first (up to 20 entries).
 - **Roll back** restores the previous signed AppImage manually and asks for a restart.
 - Debian builds download and verify the `.deb` into the user data folder for installation with the package manager.
 
@@ -183,7 +186,7 @@ Run **Update channel** from GitHub Actions with:
 - `tag`: the release tag to publish (for example `v0.1.0`);
 - `rollout_percent`: `0`–`100`;
 - `rollback`: `true` to publish this release as a downgrade for installs on a newer version;
-- `notes`: optional channel notes.
+- `notes`: optional channel notes (blank preserves the release's generated signed notes).
 
 The workflow downloads the signed release assets, verifies every artifact signature, builds and signs the channel manifest, and commits it to `updates/<channel>.json` on `main`.
 
@@ -245,15 +248,17 @@ GitHub Actions:
 - `src/renderer/src/captureWorker.ts` / `capture.html` — hidden getDisplayMedia capture worker and PipeWire/X11 frame loop.
 - `src/renderer/src/voiceAudio.ts` / `voiceEngine.ts` — PCM conversion, transcript accumulation, microphone capture, VAD barge-in, and audio playback.
 - `src/shared/` — types, schemas, state machine, policy, target helpers, UI graph, frame diff, control-loop policy, target-state verification, scripted provider, planner prompts (including replan), Gemini/OpenCode/custom adapters, update helpers, AT-SPI role mapping, Wayland compositor geometry alignment.
-- `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests.
+- `scripts/sign-release.mjs` — release signing, checksums, provenance, and channel manifests (`--notes` / `--notes-file`).
+- `scripts/generate-release-notes.mjs` — release-note summary from commits since the previous `v*` tag, with 4000-character truncation.
 - `scripts/next-release-version.mjs` — automatic minor-version bump for per-commit releases.
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI, icons, and CSS.
 - `src/renderer/src/RealTestsPanel.tsx` — Tests &amp; logs view (planner selector, real-world test cards, click target, diagnostic log viewer).
+- `src/renderer/src/UpdatesCenter.tsx` — Updates center dialog, Session update banner, What's New release-notes renderer, and update history list.
 - `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, real-world test catalog/validation, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
-- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, Wayland geometry alignment, update manager, release signing scripts, policy, state machine, providers, diagnostics log, real-world test runner and validation, helpers).
-- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, missing-key voice steering, signed update install/rollback flow).
+- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, Wayland geometry alignment, update manager, release signing scripts, release note generation, policy, state machine, providers, diagnostics log, real-world test runner and validation, helpers).
+- `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, missing-key voice steering, signed update install/rollback flow, Updates center/What's New/history/one-click update flow).
 - `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real live capture metrics, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing, automatic replan).
 - `tests/e2e-wayland/` / `scripts/run-wayland-e2e.sh` — Playwright Electron native Wayland test under headless sway + seatd/libinput + xdg-desktop-portal-wlr + PipeWire + ydotool (PipeWire capture, a positioned GTK target click, scratch-field typing, and the highlight overlay).
 - `src/shared/updates.ts` / `updateSchemas.ts` — update version/rollout logic and manifest schemas.

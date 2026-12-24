@@ -48,6 +48,8 @@ function buildFeed(options: {
   rolloutPercent?: number;
   rollback?: boolean;
   artifactBytes: Buffer;
+  notes?: string;
+  publishedAt?: string;
 }): { manifest: UpdateManifest; artifactUrl: string } {
   const version = options.version ?? '0.2.0';
   const kind = options.kind ?? 'appimage';
@@ -64,10 +66,10 @@ function buildFeed(options: {
     channel: 'stable' as const,
     version,
     tag: `v${version}`,
-    publishedAt: '2026-01-01T00:00:00.000Z',
+    publishedAt: options.publishedAt ?? '2026-01-01T00:00:00.000Z',
     rolloutPercent: options.rolloutPercent ?? 100,
     rollback: options.rollback ?? false,
-    notes: 'unit test feed',
+    notes: options.notes ?? 'unit test feed',
     artifactPublicKeyPem: publicKeyPem,
     artifactKeyId: keyId,
     artifacts: [
@@ -141,6 +143,8 @@ function createHarness(
     autoUpdate?: boolean;
     healthMinUptimeMs?: number;
     healthTimeoutMs?: number;
+    notes?: string;
+    publishedAt?: string;
   } = {}
 ): Harness {
   const root = mkdtempSync(path.join(tmpdir(), 'lumen-update-test-'));
@@ -155,7 +159,9 @@ function createHarness(
     kind: options.kind,
     rolloutPercent: options.rolloutPercent,
     rollback: options.rollback,
-    artifactBytes
+    artifactBytes,
+    notes: options.notes,
+    publishedAt: options.publishedAt
   });
   const manifest = options.manifestOverride
     ? options.manifestOverride(JSON.parse(JSON.stringify(built.manifest)) as UpdateManifest)
@@ -340,6 +346,11 @@ describe('UpdateManager', () => {
     const state = second.getState();
     expect(state.lastUpdate).toMatchObject({ version: '0.2.0', previousVersion: '0.1.0' });
     expect(state.lastUpdate?.healthyAt).toBeTruthy();
+    expect(state.history[0]).toMatchObject({
+      action: 'healthy',
+      version: '0.2.0',
+      previousVersion: '0.1.0'
+    });
     expect(state.canRollback).toBe(true);
     expect(first.relaunched).toEqual([]);
   });
@@ -414,5 +425,229 @@ describe('UpdateManager', () => {
     expect(installed.requiresRestart).toBe(false);
     expect(installed.artifactPath).toBeTruthy();
     expect(readFileSync(installed.artifactPath ?? '')).toEqual(harness.artifactBytes);
+    expect(installed.history[0]).toMatchObject({
+      action: 'downloaded',
+      version: '0.2.0',
+      channel: 'stable'
+    });
+  });
+
+  it('exposes signed release notes even when up to date or outside rollout', async () => {
+    const upToDate = createHarness({
+      currentVersion: '0.2.0',
+      notes: '## What\'s changed\n\n- Added the Updates center (abc1234)',
+      publishedAt: '2026-02-03T04:05:06.000Z'
+    });
+    await upToDate.manager.initialize();
+    const state = await upToDate.manager.checkForUpdates();
+    expect(state.phase).toBe('up-to-date');
+    expect(state.latestVersion).toBe('0.2.0');
+    expect(state.releaseTag).toBe('v0.2.0');
+    expect(state.releasePublishedAt).toBe('2026-02-03T04:05:06.000Z');
+    expect(state.releaseNotes).toContain('Added the Updates center');
+
+    const staged = createHarness({ rolloutPercent: 0, notes: 'Staged notes' });
+    await staged.manager.initialize();
+    const stagedState = await staged.manager.checkForUpdates();
+    expect(stagedState.phase).toBe('up-to-date');
+    expect(stagedState.latestVersion).toBe('0.2.0');
+    expect(stagedState.releaseNotes).toBe('Staged notes');
+  });
+
+  it('persists verified feed metadata across restarts and offline check failures', async () => {
+    const first = createHarness({ notes: 'Persisted release notes' });
+    await first.manager.initialize();
+    await first.manager.checkForUpdates();
+    expect(first.manager.getState().releaseNotes).toBe('Persisted release notes');
+    const persisted = JSON.parse(readFileSync(first.stateFile, 'utf8')) as {
+      lastFeed?: {
+        channel: string;
+        version: string;
+        tag: string;
+        publishedAt: string;
+        notes: string;
+      };
+    };
+    expect(persisted.lastFeed).toEqual({
+      channel: 'stable',
+      version: '0.2.0',
+      tag: 'v0.2.0',
+      publishedAt: '2026-01-01T00:00:00.000Z',
+      notes: 'Persisted release notes'
+    });
+
+    const offlineFetch = (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    const offline = new UpdateManager({
+      currentVersion: '0.1.0',
+      userDataDir: first.userDataDir,
+      feedBaseUrl: 'https://updates.test/feed',
+      targetPath: first.targetPath,
+      arch: 'x64',
+      fetchImpl: offlineFetch,
+      healthMinUptimeMs: 25,
+      healthTimeoutMs: 300,
+      autoInstallDelayMs: 10
+    });
+    managers.push(offline);
+    await offline.initialize();
+    expect(offline.getState().releaseNotes).toBe('Persisted release notes');
+    expect(offline.getState().latestVersion).toBe('0.2.0');
+    expect(offline.getState().releaseTag).toBe('v0.2.0');
+    const failed = await offline.checkForUpdates();
+    expect(failed.phase).toBe('error');
+    expect(failed.releaseNotes).toBe('Persisted release notes');
+    expect(failed.latestVersion).toBe('0.2.0');
+  });
+
+  it('keeps verified release notes when a later manifest fails signature verification', async () => {
+    const harness = createHarness({ notes: 'Verified notes' });
+    await harness.manager.initialize();
+    await harness.manager.checkForUpdates();
+    const badManifest = JSON.parse(JSON.stringify(harness.manifest)) as UpdateManifest;
+    badManifest.notes = 'Unverified notes';
+    badManifest.manifestSignature.signature = Buffer.from('bad-signature').toString('base64');
+    const badFetch = (async (input: string | URL | Request) => {
+      if (String(input).endsWith('/stable.json')) return fakeResponse({ json: badManifest });
+      return fakeResponse({ status: 404 });
+    }) as unknown as typeof fetch;
+    const second = new UpdateManager({
+      currentVersion: '0.1.0',
+      userDataDir: harness.userDataDir,
+      feedBaseUrl: 'https://updates.test/feed',
+      targetPath: harness.targetPath,
+      arch: 'x64',
+      fetchImpl: badFetch,
+      healthMinUptimeMs: 25,
+      healthTimeoutMs: 300,
+      autoInstallDelayMs: 10
+    });
+    managers.push(second);
+    await second.initialize();
+    const state = await second.checkForUpdates();
+    expect(state.phase).toBe('error');
+    expect(state.message).toContain('signature verification failed');
+    expect(state.releaseNotes).toBe('Verified notes');
+    expect(state.latestVersion).toBe('0.2.0');
+    const persisted = JSON.parse(readFileSync(harness.stateFile, 'utf8')) as {
+      lastFeed?: { notes: string };
+    };
+    expect(persisted.lastFeed?.notes).toBe('Verified notes');
+  });
+
+  it('records update history newest first and caps it at 20 entries', async () => {
+    const harness = createHarness();
+    await harness.manager.initialize();
+    const legacyEntries = Array.from({ length: 20 }, (_, index) => ({
+      id: `old-${index}`,
+      version: `0.0.${index + 1}`,
+      channel: 'stable',
+      action: 'healthy',
+      at: '2025-12-01T00:00:00.000Z'
+    }));
+    const current = JSON.parse(readFileSync(harness.stateFile, 'utf8')) as Record<string, unknown>;
+    current.history = legacyEntries;
+    writeFileSync(harness.stateFile, JSON.stringify(current, null, 2));
+    const reloaded = new UpdateManager({
+      currentVersion: '0.1.0',
+      userDataDir: harness.userDataDir,
+      feedBaseUrl: 'https://updates.test/feed',
+      targetPath: harness.targetPath,
+      arch: 'x64',
+      fetchImpl: harness.fetchImpl,
+      healthMinUptimeMs: 25,
+      healthTimeoutMs: 300,
+      autoInstallDelayMs: 10
+    });
+    managers.push(reloaded);
+    await reloaded.initialize();
+    expect(reloaded.getState().history).toHaveLength(20);
+    await reloaded.checkForUpdates();
+    const installed = await reloaded.installAvailable();
+    expect(installed.history).toHaveLength(20);
+    expect(installed.history[0]).toMatchObject({
+      action: 'installed',
+      version: '0.2.0',
+      previousVersion: '0.1.0',
+      channel: 'stable'
+    });
+    expect(installed.history[19]?.id).toBe('old-18');
+    const rolledBack = await reloaded.manualRollback();
+    expect(rolledBack.history[0]).toMatchObject({
+      action: 'rolled-back',
+      version: '0.2.0',
+      previousVersion: '0.1.0',
+      reason: 'manual rollback'
+    });
+    expect(rolledBack.history[1]?.action).toBe('installed');
+    expect(rolledBack.history).toHaveLength(20);
+    const persisted = JSON.parse(readFileSync(harness.stateFile, 'utf8')) as {
+      history?: Array<{ action: string }>;
+    };
+    expect(persisted.history).toHaveLength(20);
+    expect(persisted.history?.[0]?.action).toBe('rolled-back');
+  });
+
+  it('migrates older state files without history or feed metadata', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'lumen-update-legacy-'));
+    const userDataDir = path.join(root, 'userdata');
+    mkdirSync(userDataDir, { recursive: true });
+    const stateFile = path.join(userDataDir, 'update-state.json');
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        installId: 'legacy-install',
+        lastCheckedAt: '2025-01-01T00:00:00.000Z'
+      })
+    );
+    const manager = new UpdateManager({
+      currentVersion: '0.1.0',
+      userDataDir,
+      feedBaseUrl: 'https://updates.test/feed',
+      targetPath: null,
+      arch: 'x64',
+      fetchImpl: (async () =>
+        fakeResponse({ status: 404, bytes: Buffer.from('not found') })) as unknown as typeof fetch,
+      healthMinUptimeMs: 25,
+      healthTimeoutMs: 300,
+      autoInstallDelayMs: 10
+    });
+    managers.push(manager);
+    await manager.initialize();
+    const state = manager.getState();
+    expect(state.history).toEqual([]);
+    expect(state.releaseNotes).toBeUndefined();
+    expect(state.latestVersion).toBeUndefined();
+    await manager.checkForUpdates();
+    const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+      installId: string;
+      history?: unknown[];
+    };
+    expect(persisted.installId).toBe('legacy-install');
+    expect(persisted.history).toEqual([]);
+  });
+
+  it('clears persisted feed metadata when the channel changes', async () => {
+    const harness = createHarness({ notes: 'Stable channel notes' });
+    await harness.manager.initialize();
+    await harness.manager.checkForUpdates();
+    expect(harness.manager.getState().releaseNotes).toBe('Stable channel notes');
+    harness.manager.setPreferences({ channel: 'beta', autoUpdate: true });
+    const state = harness.manager.getState();
+    expect(state.releaseNotes).toBeUndefined();
+    expect(state.latestVersion).toBeUndefined();
+    const deadline = Date.now() + 500;
+    let persisted = JSON.parse(readFileSync(harness.stateFile, 'utf8')) as {
+      lastFeed?: unknown;
+    };
+    while (Date.now() < deadline && persisted.lastFeed !== undefined) {
+      await wait(10);
+      persisted = JSON.parse(readFileSync(harness.stateFile, 'utf8')) as {
+        lastFeed?: unknown;
+      };
+    }
+    expect(persisted.lastFeed).toBeUndefined();
   });
 });

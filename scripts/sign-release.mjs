@@ -57,6 +57,26 @@ function compareText(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+const MAX_NOTES_CHARS = 4000;
+
+async function resolveNotes(args, fallback) {
+  let raw = fallback;
+  if (typeof args.notes === 'string') raw = args.notes;
+  if (args['notes-file'] !== undefined) {
+    if (typeof args['notes-file'] !== 'string' || !args['notes-file'].trim()) {
+      fail('--notes-file requires a path.');
+    }
+    try {
+      raw = await readFile(path.resolve(args['notes-file']), 'utf8');
+    } catch (error) {
+      fail(
+        `could not read --notes-file: ${error instanceof Error ? error.message : error}`
+      );
+    }
+  }
+  return String(raw ?? '').trim().slice(0, MAX_NOTES_CHARS);
+}
+
 function manifestSigningPayload(manifest) {
   return JSON.stringify({
     schemaVersion: manifest.schemaVersion,
@@ -160,7 +180,7 @@ async function buildFromDirectory(args, key) {
   const channel = resolveChannel(args, tag, version);
   const rolloutPercent = parseRollout(args.rollout ?? provenance.rolloutPercent ?? 100);
   const rollback = args.rollback === true || args.rollback === 'true';
-  const notes = typeof args.notes === 'string' ? args.notes : provenance.notes || '';
+  const notes = await resolveNotes(args, provenance.notes || '');
   const artifactKey = {
     algorithm: 'ed25519',
     keyId: provenance.signer.keyId,
@@ -232,7 +252,7 @@ async function signReleaseDirectory(args, key) {
   const channel = resolveChannel(args, tag, version);
   const rolloutPercent = parseRollout(args.rollout ?? 100);
   const rollback = args.rollback === true || args.rollback === 'true';
-  const notes = typeof args.notes === 'string' ? args.notes : '';
+  const notes = await resolveNotes(args, '');
   const commit = args.commit || process.env.GITHUB_SHA || '';
   const workflow = args.workflow || process.env.GITHUB_WORKFLOW_REF || process.env.GITHUB_WORKFLOW || '';
   const runId = args['run-id'] || process.env.GITHUB_RUN_ID || '';
@@ -352,9 +372,9 @@ const args = parseArgs(process.argv.slice(2));
 if (args.help) {
   console.log(
     'Usage: node scripts/sign-release.mjs --dir release --repo owner/name --tag v0.1.0 --version 0.1.0 ' +
-      '[--channel stable|beta] [--rollout 100] [--rollback] [--out release]\n' +
+      '[--channel stable|beta] [--rollout 100] [--rollback] [--notes <text>] [--notes-file <path>] [--out release]\n' +
       '       node scripts/sign-release.mjs --from-dir <assets-dir> --repo owner/name --tag v0.1.0 ' +
-      '[--channel stable|beta] [--rollout 100] [--rollback] --out updates'
+      '[--channel stable|beta] [--rollout 100] [--rollback] [--notes <text>] [--notes-file <path>] --out updates'
   );
   process.exit(0);
 }

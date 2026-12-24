@@ -148,6 +148,21 @@ jobs:
       - name: Build Linux installers
         if: steps.release_meta.outputs.skip != 'true'
         run: pnpm dist:linux
+      - name: Generate release notes from commits
+        if: steps.release_meta.outputs.skip != 'true'
+        env:
+          RELEASE_SHA: ${{ steps.release_meta.outputs.release_sha }}
+        run: |
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v*' "${RELEASE_SHA}^" 2>/dev/null || true)"
+          args=(--to "$RELEASE_SHA" --out release/RELEASE_NOTES.md)
+          if [ -n "$previous_tag" ]; then
+            echo "Generating release notes from ${previous_tag} to ${RELEASE_SHA}."
+            args=(--from "$previous_tag" "${args[@]}")
+          else
+            echo "No previous v* tag found; generating release notes from all history."
+          fi
+          node scripts/generate-release-notes.mjs "${args[@]}"
+          cat release/RELEASE_NOTES.md
       - name: Sign artifacts, checksums, and provenance
         if: steps.release_meta.outputs.skip != 'true'
         env:
@@ -160,6 +175,7 @@ jobs:
             --version "${{ steps.release_meta.outputs.version }}" \
             --channel "${{ steps.release_meta.outputs.channel }}" \
             --rollout 100 \
+            --notes-file release/RELEASE_NOTES.md \
             --commit "${{ steps.release_meta.outputs.release_sha }}" \
             --workflow "$GITHUB_WORKFLOW_REF" \
             --run-id "$GITHUB_RUN_ID" \
@@ -210,22 +226,25 @@ jobs:
           prerelease_flag=()
           if [ "$channel" = "beta" ]; then prerelease_flag=(--prerelease); fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; uploading assets with clobber."
+            echo "Release $tag already exists; updating notes and uploading assets with clobber."
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release/RELEASE_NOTES.md
           elif git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-              --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
+              --title "Lumen $tag" --notes-file release/RELEASE_NOTES.md "${prerelease_flag[@]}"
           elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-              --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
+              --title "Lumen $tag" --notes-file release/RELEASE_NOTES.md "${prerelease_flag[@]}"
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$RELEASE_SHA" \
-              --title "Lumen $tag" --generate-notes "${prerelease_flag[@]}"
+              --title "Lumen $tag" --notes-file release/RELEASE_NOTES.md "${prerelease_flag[@]}"
           fi
           gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           if [ "$channel" = "beta" ]; then
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease \
+              --notes-file release/RELEASE_NOTES.md
           else
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest \
+              --notes-file release/RELEASE_NOTES.md
           fi
       - name: Publish channel feed to main
         if: steps.release_meta.outputs.skip != 'true'

@@ -218,4 +218,79 @@ describe('release signing script', () => {
     expect(manifest.artifactKeyId).toBe(keyIdForPem(publicKeyPem));
     expect(manifest.manifestSignature.publicKeyPem).toBe(publicKeyPem);
   });
+
+  it('reads release notes from a notes file and truncates them to 4000 characters', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lumen-sign-notes-'));
+    const notesPath = path.join(dir, 'RELEASE_NOTES.md');
+    writeArtifacts(dir);
+    writeFileSync(notesPath, `${'A'.repeat(4500)}\n`);
+    runSign([
+      '--dir', dir,
+      '--out', dir,
+      '--repo', 'Hocine123321/lumen-desktop',
+      '--tag', 'v0.4.0',
+      '--version', '0.4.0',
+      '--channel', 'stable',
+      '--notes-file', notesPath
+    ]);
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'stable.json'), 'utf8')) as UpdateManifest;
+    const provenance = JSON.parse(readFileSync(path.join(dir, 'provenance.json'), 'utf8')) as {
+      notes: string;
+    };
+    expect(manifest.notes).toHaveLength(4000);
+    expect(manifest.notes).toBe('A'.repeat(4000));
+    expect(provenance.notes).toBe(manifest.notes);
+    expect(
+      verifySignature(
+        Buffer.from(manifestSigningPayload(manifest), 'utf8'),
+        manifest.manifestSignature.signature,
+        manifest.manifestSignature.publicKeyPem
+      )
+    ).toBe(true);
+  });
+
+  it('carries generated release notes forward when republishing a channel and allows overrides', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lumen-sign-carry-'));
+    const outDir = mkdtempSync(path.join(tmpdir(), 'lumen-sign-carry-out-'));
+    writeArtifacts(dir);
+    runSign([
+      '--dir', dir,
+      '--out', dir,
+      '--repo', 'Hocine123321/lumen-desktop',
+      '--tag', 'v0.5.0',
+      '--version', '0.5.0',
+      '--channel', 'stable',
+      '--notes', "## What's changed\n\n- Added the Updates center (abc1234)"
+    ]);
+
+    runSign([
+      '--from-dir', dir,
+      '--out', outDir,
+      '--repo', 'Hocine123321/lumen-desktop',
+      '--tag', 'v0.5.0',
+      '--channel', 'beta',
+      '--rollout', '50'
+    ]);
+    const beta = JSON.parse(readFileSync(path.join(outDir, 'beta.json'), 'utf8')) as UpdateManifest;
+    expect(beta.notes).toContain('Added the Updates center (abc1234)');
+    expect(
+      verifySignature(
+        Buffer.from(manifestSigningPayload(beta), 'utf8'),
+        beta.manifestSignature.signature,
+        beta.manifestSignature.publicKeyPem
+      )
+    ).toBe(true);
+
+    runSign([
+      '--from-dir', dir,
+      '--out', outDir,
+      '--repo', 'Hocine123321/lumen-desktop',
+      '--tag', 'v0.5.0',
+      '--channel', 'beta',
+      '--rollout', '25',
+      '--notes', 'manual override'
+    ]);
+    const overridden = JSON.parse(readFileSync(path.join(outDir, 'beta.json'), 'utf8')) as UpdateManifest;
+    expect(overridden.notes).toBe('manual override');
+  });
 });

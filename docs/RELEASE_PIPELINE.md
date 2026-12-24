@@ -5,10 +5,10 @@ This document covers the GitHub Actions workflows that compile, test, sign, pack
 ## Goals
 
 - Every push and pull request is checked without secrets.
-- Every push to `main` produces downloadable, signed Linux x64 `.AppImage` and `.deb` files with checksums and provenance.
+- Every push to `main` produces downloadable, signed Linux x64 `.AppImage` and `.deb` files with checksums, provenance, and commit-derived release notes.
 - Every new commit on `main` publishes a new signed GitHub Release with an automatically incremented minor version (`0.2.0`, `0.3.0`, …). A manual `v*` tag still publishes a release for that tag; tags containing `-` are beta pre-releases.
 - The release job refuses to publish when the tag and `package.json` version disagree.
-- Stable and beta update channels support staged rollout, rollback, and a post-update health check without ever updating during an active session.
+- Stable and beta update channels support staged rollout, rollback, signed What's New release notes, persisted update history, and a post-update health check without ever updating during an active session.
 - No private Actions minutes are required; the main repo is public.
 - No OpenAI models, keys, or packages are involved in any workflow.
 
@@ -29,7 +29,7 @@ It runs typecheck, unit tests, build, fixture Electron e2e, and real X11 e2e und
 
 The real X11 suite covers continuous screen capture; OCR targeting of a Tk target dialog; read-only and dry-run modes leaving the real target untouched; approval approve and deny paths; a real GTK dialog click with OCR/accessibility fallback; real `xdotool` clicks and typing; and DOM verification of the scratch field.
 
-Unit tests include the release signing script, the automatic version bump script, update manifest/rollout logic, and the update manager (signed manifest checks, checksum/signature failure, install/backup, rollback, session pause, auto-update waiting, and post-update health-check rollback). Fixture e2e includes a local signed update feed that verifies a manifest, pauses during an active session, installs a signed AppImage into a temporary target, and rolls back.
+Unit tests include the release signing script (`--notes-file`, carry-forward notes, overrides), release note generation from a temporary git repository (filtering, fallback, truncation), the automatic version bump script, update manifest/rollout logic, and the update manager (signed manifest checks, release metadata and lastFeed persistence, checksum/signature failure, install/backup, rollback, history ordering/cap/migration, session pause, auto-update waiting, and post-update health-check rollback). Fixture e2e includes a local signed update feed that verifies a manifest, shows What's New in Settings and the Product Updates center, dismisses the Session banner, pauses during an active session, installs a signed AppImage into a temporary target, rolls back, and verifies one-click install & restart with history.
 
 ## Signing, checksums, and provenance
 
@@ -61,7 +61,7 @@ The channel manifest is signed with Ed25519 over a canonical JSON payload. It li
 - `channel` (`stable` or `beta`), `version`, `tag`, `publishedAt`;
 - `rolloutPercent` (staged rollout percentage);
 - `rollback` (true when the channel points backward to recover from a bad release);
-- `notes`;
+- `notes` (commit-derived release notes from `scripts/generate-release-notes.mjs`, or manual channel notes; max 4000 characters);
 - `artifactPublicKeyPem` / `artifactKeyId` (the key that verifies artifact signatures);
 - `artifacts`: name, kind (`appimage`/`deb`), arch, GitHub release download URL, size, SHA-256, SHA-512, and Ed25519 signature;
 - `manifestSignature`: algorithm, key ID, public key PEM, and signature.
@@ -74,10 +74,11 @@ The channel manifest is signed with Ed25519 over a canonical JSON payload. It li
 2. On a `v*` tag push, verify the tag against `package.json` with `scripts/check-release-version.mjs`.
 3. Determine channel: a tag containing `-` is `beta`, otherwise `stable`.
 4. Install, typecheck, unit test, and run `pnpm dist:linux`.
-5. Run `scripts/sign-release.mjs` with the tag, version, channel, release commit, and workflow metadata.
-6. Attest build provenance.
-7. Create a draft release if missing (`--prerelease` for beta), upload all signed assets with `--clobber`, and publish the draft. Stable releases become latest; beta releases stay pre-releases.
-8. Commit `updates/<channel>.json` to `main` so the app's default raw feed sees the new channel manifest.
+5. Generate `release/RELEASE_NOTES.md` with `scripts/generate-release-notes.mjs` from commits between the previous reachable `v*` tag and the release commit (release-bot, version, and channel commits and merges are skipped; empty history falls back to a maintenance note; capped at 4000 characters).
+6. Run `scripts/sign-release.mjs` with the tag, version, channel, release commit, workflow metadata, and `--notes-file release/RELEASE_NOTES.md`; the same notes are embedded in provenance and the signed channel manifest.
+7. Attest build provenance.
+8. Create a draft release if missing (`--prerelease` for beta) with `--notes-file release/RELEASE_NOTES.md`, upload all signed assets with `--clobber`, and publish the draft. Stable releases become latest; beta releases stay pre-releases. Re-runs update the release body from the regenerated notes file.
+9. Commit `updates/<channel>.json` to `main` so the app's default raw feed sees the new channel manifest and signed notes.
 
 Re-running the workflow finds the existing release and re-uploads assets. The channel feed commit is skipped if the manifest is unchanged.
 
@@ -89,7 +90,7 @@ Manual dispatch inputs:
 - `tag`: the signed release tag to publish to the channel;
 - `rollout_percent`: integer `0`–`100`;
 - `rollback`: `true` to publish this release as a downgrade for installs on a newer version;
-- `notes`: optional channel notes.
+- `notes`: optional channel notes; when blank, the release's generated signed notes from provenance are preserved.
 
 The job downloads the signed release assets (`Lumen-*.AppImage`, `lumen_*.deb`, signatures, provenance, public key), runs `scripts/sign-release.mjs --from-dir ... --manifest-only`, which:
 
@@ -103,7 +104,7 @@ Use it to ramp a staged rollout (for example `25` → `50` → `100`), freeze a 
 
 `UpdateManager` (main process) handles:
 
-- **Feed check**: fetches `${channel}.json` from the default raw feed or `LUMEN_UPDATE_FEED_BASE`, validates the schema, verifies the Ed25519 manifest signature, compares semantic versions (or accepts a rollback manifest), and computes the install's deterministic rollout bucket.
+- **Feed check**: fetches `${channel}.json` from the default raw feed or `LUMEN_UPDATE_FEED_BASE`, validates the schema, verifies the Ed25519 manifest signature, compares semantic versions (or accepts a rollback manifest), and computes the install's deterministic rollout bucket. After signature verification it stores the feed metadata (`version`, `tag`, `publishedAt`, `notes`) as `lastFeed` in `update-state.json` so What's New survives restarts and offline; unverified manifests never replace it, and channel changes clear it.
 - **Staged rollout**: an install updates only when its FNV-1a bucket for install ID + channel + version is below `rolloutPercent`; rollback manifests bypass the rollout gate.
 - **Session pause**: the renderer reports session activity to the main process. Install and rollback refuse while a session is active, and auto-update waits for the session to end. UI controls remain visible and show the paused state.
 - **Download and verify**: downloads the selected signed artifact, checks size, SHA-256, SHA-512, and Ed25519 signature against the manifest's artifact public key.
@@ -111,8 +112,16 @@ Use it to ramp a staged rollout (for example `25` → `50` → `100`), freeze a 
 - **Deb builds**: verifies and saves the `.deb` under the user data folder for installation with the package manager.
 - **Post-update health check**: on the next launch the new version waits for the main window load, renderer-ready signal, and minimum uptime. Repeated failed starts or a timeout restore `<app>.previous`, record the rollback, and relaunch the previous AppImage.
 - **Manual rollback**: restores the previous signed AppImage and asks for a restart.
+- **History**: installs, verified deb downloads, successful health checks, and automatic/manual rollbacks are appended newest first to persisted `history` in `update-state.json` (capped at 20 entries).
 
-Settings include `updateChannel` (`stable`/`beta`) and `autoUpdate`. Auto-update can check and install when idle; `LUMEN_UPDATE_DISABLED=1` disables automatic checks (manual checks still work), and `LUMEN_UPDATE_NO_RELAUNCH=1` skips relaunch/quit for tests.
+Settings include `updateChannel` (`stable`/`beta`) and `autoUpdate`. Auto-update can check and install when idle; with auto-update off (and updates not disabled) Lumen still runs a check-only pass at startup so the Product indicator and What's New populate without downloading. `LUMEN_UPDATE_DISABLED=1` disables automatic checks (manual checks still work), and `LUMEN_UPDATE_NO_RELAUNCH=1` skips relaunch/quit for tests.
+
+## Updates center and What's New
+
+- **Product mode:** an always-visible top-bar Updates indicator opens the accessible **Updates center** dialog (Escape/backdrop close). A dismissible Session banner appears for available, paused, downloaded, restart-required, and error states with a primary action and What's New; dismissal hides only that version/phase and the indicator stays. The dialog shows status, Check for updates, one-click **Update & restart** (or **Download update** for deb), **Restart now**, **Roll back** when available, signed **What's New** release notes, persisted update history, and a shortcut to Settings → Updates.
+- **Lab mode:** keeps the existing top bar (no Product indicator/banner) and adds the same What's New and History sections to Settings → Updates alongside the existing channel, auto-update, and update test controls.
+- **One-click install/restart:** the renderer calls the existing install IPC, then calls restart when the state reaches `restart-required` and no session is active. `.deb` installs stop at `downloaded` with the package-manager message.
+- Release notes are rendered as plain text headings/bullets/lists (no HTML injection) from the signed manifest `notes` field only; no unsigned GitHub API call is made at runtime.
 
 ## Security and permissions
 

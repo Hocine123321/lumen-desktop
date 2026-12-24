@@ -2,6 +2,12 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon, type IconName } from './icons';
 import RealTestsPanel from './RealTestsPanel';
+import {
+  UpdateBanner,
+  UpdateHistorySection,
+  UpdatesCenter,
+  WhatsNewSection
+} from './UpdatesCenter';
 import { appendTranscript } from './voiceAudio';
 import { VoiceAudioEngine } from './voiceEngine';
 import {
@@ -278,6 +284,9 @@ export default function App() {
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>('stable');
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [updateActionBusy, setUpdateActionBusy] = useState(false);
+  const [updatesCenterOpen, setUpdatesCenterOpen] = useState(false);
+  const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState('');
   const [savedSettingsJson, setSavedSettingsJson] = useState('');
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showOpencodeKey, setShowOpencodeKey] = useState(false);
@@ -352,6 +361,9 @@ export default function App() {
   const providersTabRef = useRef<HTMLButtonElement | null>(null);
   const updatesTabRef = useRef<HTMLButtonElement | null>(null);
   const approvalModalRef = useRef<HTMLDivElement | null>(null);
+  const updatesCenterRef = useRef<HTMLDivElement | null>(null);
+  const updateActionRef = useRef(false);
+  const sessionActiveRef = useRef(false);
 
   const addLog = (level: LogEntry['level'], message: string): void => {
     setLogs((previous) => [
@@ -1636,6 +1648,34 @@ export default function App() {
     }
   };
 
+  const installAndRestartUpdate = async (): Promise<void> => {
+    if (updateActionRef.current) return;
+    updateActionRef.current = true;
+    setUpdateActionBusy(true);
+    try {
+      const state = await window.lumen.updateInstall();
+      setUpdateState(state);
+      if (state.message) {
+        addLog(state.phase === 'error' ? 'error' : 'info', state.message);
+      }
+      if (state.phase === 'restart-required' && !sessionActiveRef.current) {
+        const result = await window.lumen.updateRestart();
+        addLog(result.ok ? 'info' : 'warn', result.detail);
+      }
+    } catch (error) {
+      addLog('error', `Update install failed: ${errorMessage(error)}`);
+    } finally {
+      updateActionRef.current = false;
+      setUpdateActionBusy(false);
+    }
+  };
+
+  const openUpdatesSettings = (): void => {
+    setUpdatesCenterOpen(false);
+    setView('settings');
+    setSettingsTab('updates');
+  };
+
   stopSessionRef.current = stopSession;
   toggleSessionRef.current = toggleSession;
   runFlowRef.current = runFlow;
@@ -1775,10 +1815,19 @@ export default function App() {
     ['listening', 'planning', 'replanning', 'awaiting_approval', 'executing', 'verifying'].includes(
       session.status
     );
+  sessionActiveRef.current = sessionActive;
 
   useEffect(() => {
     void window.lumen.sessionActivity(sessionActive).catch(() => undefined);
   }, [sessionActive]);
+
+  useEffect(() => {
+    if (appMode !== 'product') setUpdatesCenterOpen(false);
+  }, [appMode]);
+
+  useEffect(() => {
+    if (updatesCenterOpen) updatesCenterRef.current?.focus();
+  }, [updatesCenterOpen]);
 
   useEffect(() => {
     if (['awaiting_approval', 'done', 'error', 'stopped'].includes(session.status)) {
@@ -1938,6 +1987,42 @@ export default function App() {
   const updateBusy = Boolean(
     updateState &&
       ['checking', 'downloading', 'verifying', 'restarting'].includes(updateState.phase)
+  );
+  const updatePhase = updateState?.phase ?? 'idle';
+  const updateIndicatorActive = [
+    'available',
+    'blocked',
+    'downloading',
+    'verifying',
+    'downloaded',
+    'restart-required',
+    'error'
+  ].includes(updatePhase);
+  const updateIndicatorLabel =
+    updatePhase === 'available' || updatePhase === 'blocked'
+      ? updateState?.availableVersion
+        ? `Update v${updateState.availableVersion}`
+        : 'Update available'
+      : updatePhase === 'downloading' || updatePhase === 'verifying'
+        ? 'Updating…'
+        : updatePhase === 'downloaded'
+          ? 'Update ready'
+          : updatePhase === 'restart-required'
+            ? 'Restart to update'
+            : updatePhase === 'error'
+              ? 'Update error'
+              : 'Updates';
+  const updateIndicatorIcon: IconName =
+    updatePhase === 'error' ? 'alert' : updateBusy ? 'refresh' : 'download';
+  const updateBannerKey = updateState
+    ? `${updateState.phase}:${updateState.availableVersion ?? updateState.latestVersion ?? updateState.currentVersion}`
+    : '';
+  const showUpdateBanner = Boolean(
+    appMode === 'product' &&
+      view === 'session' &&
+      updateState &&
+      ['available', 'blocked', 'downloaded', 'restart-required', 'error'].includes(updatePhase) &&
+      dismissedUpdateBanner !== updateBannerKey
   );
   const canInstallUpdate = Boolean(
     updateState && ['available', 'blocked'].includes(updateState.phase)
@@ -2133,6 +2218,24 @@ export default function App() {
               Lab
             </button>
           </div>
+          {appMode === 'product' ? (
+            <button
+              type="button"
+              className={`updates-indicator ${updateIndicatorActive ? 'is-active' : ''} ${
+                updatePhase === 'error' ? 'is-error' : ''
+              }`}
+              data-testid="updates-indicator"
+              aria-label={`Updates: ${updateIndicatorLabel}`}
+              title="Open the Updates center"
+              onClick={() => setUpdatesCenterOpen(true)}
+            >
+              <Icon name={updateIndicatorIcon} size={15} />
+              <span>{updateIndicatorLabel}</span>
+              {updateIndicatorActive ? (
+                <span className="updates-indicator-dot" aria-hidden="true" />
+              ) : null}
+            </button>
+          ) : null}
           <div className="status-pill" role="status" aria-live="polite">
             <span className={`status-dot status-${session.status}`} aria-hidden="true" />
             <span data-testid="status">{busyLabel}</span>
@@ -2166,6 +2269,20 @@ export default function App() {
             aria-labelledby="view-tab-session"
             className="session-layout"
           >
+            {showUpdateBanner && updateState ? (
+              <UpdateBanner
+                state={updateState}
+                onPrimary={() => {
+                  if (['available', 'blocked', 'restart-required'].includes(updatePhase)) {
+                    void installAndRestartUpdate();
+                  } else {
+                    setUpdatesCenterOpen(true);
+                  }
+                }}
+                onWhatsNew={() => setUpdatesCenterOpen(true)}
+                onDismiss={() => setDismissedUpdateBanner(updateBannerKey)}
+              />
+            ) : null}
             <aside className="session-sidebar" aria-label="Session controls">
               <div className="sidebar-head">
                 <div>
@@ -3966,6 +4083,13 @@ export default function App() {
                       </p>
                     </aside>
                   </div>
+                  <div className="updates-extras">
+                    <WhatsNewSection state={updateState} testId="settings-whats-new" />
+                    <UpdateHistorySection
+                      state={updateState}
+                      testId="settings-update-history"
+                    />
+                  </div>
                 </section>
               </div>
             )}
@@ -3985,6 +4109,45 @@ export default function App() {
           onOpenSettings={openSettingsForKey}
         />
       </main>
+
+      {appMode === 'product' && updatesCenterOpen ? (
+        <div
+          className="modal"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setUpdatesCenterOpen(false);
+          }}
+        >
+          <div
+            ref={updatesCenterRef}
+            className="modal-card updates-center-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Updates center"
+            data-testid="updates-center"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setUpdatesCenterOpen(false);
+              }
+            }}
+          >
+            <UpdatesCenter
+              state={updateState}
+              busy={updateBusy}
+              actionBusy={updateActionBusy}
+              sessionActive={sessionActive}
+              onCheck={() => void checkForUpdates()}
+              onInstallAndRestart={() => void installAndRestartUpdate()}
+              onRestart={() => void restartForUpdate()}
+              onRollback={() => void rollbackUpdate()}
+              onOpenSettings={openUpdatesSettings}
+              onClose={() => setUpdatesCenterOpen(false)}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {session.status === 'awaiting_approval' && session.plan && approvalStep && (
         <div className="modal" role="presentation">

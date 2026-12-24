@@ -24,6 +24,7 @@ import { updateManifestSchema } from '../shared/updateSchemas';
 import type {
   UpdateArtifact,
   UpdateChannel,
+  UpdateHistoryEntry,
   UpdateManifest,
   UpdatePhase,
   UpdatePreferences,
@@ -60,10 +61,20 @@ interface PendingUpdate {
   installedAt: string;
 }
 
+interface PersistedFeed {
+  channel: UpdateChannel;
+  version: string;
+  tag: string;
+  publishedAt: string;
+  notes: string;
+}
+
 interface PersistedUpdateState {
   schemaVersion: 1;
   installId: string;
   lastCheckedAt?: string;
+  lastFeed?: PersistedFeed;
+  history?: UpdateHistoryEntry[];
   lastUpdate?: {
     version: string;
     previousVersion?: string;
@@ -82,6 +93,64 @@ interface PersistedUpdateState {
 const HEALTH_MIN_UPTIME_MS = 4000;
 const HEALTH_TIMEOUT_MS = 20_000;
 const AUTO_INSTALL_DELAY_MS = 800;
+const MAX_HISTORY_ENTRIES = 20;
+const HISTORY_ACTIONS = new Set(['installed', 'downloaded', 'healthy', 'rolled-back']);
+
+function normalizeLastFeed(value: unknown): PersistedFeed | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const feed = value as Partial<PersistedFeed>;
+  if (feed.channel !== 'stable' && feed.channel !== 'beta') return undefined;
+  if (
+    typeof feed.version !== 'string' ||
+    typeof feed.tag !== 'string' ||
+    typeof feed.publishedAt !== 'string' ||
+    typeof feed.notes !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    channel: feed.channel,
+    version: feed.version,
+    tag: feed.tag,
+    publishedAt: feed.publishedAt,
+    notes: feed.notes
+  };
+}
+
+function normalizeHistory(value: unknown): UpdateHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: UpdateHistoryEntry[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Partial<UpdateHistoryEntry>;
+    if (
+      typeof entry.id !== 'string' ||
+      !entry.id ||
+      typeof entry.version !== 'string' ||
+      !entry.version ||
+      (entry.channel !== 'stable' && entry.channel !== 'beta') ||
+      typeof entry.action !== 'string' ||
+      !HISTORY_ACTIONS.has(entry.action) ||
+      typeof entry.at !== 'string' ||
+      !entry.at
+    ) {
+      continue;
+    }
+    entries.push({
+      id: entry.id,
+      version: entry.version,
+      ...(typeof entry.previousVersion === 'string' && entry.previousVersion
+        ? { previousVersion: entry.previousVersion }
+        : {}),
+      channel: entry.channel,
+      action: entry.action as UpdateHistoryEntry['action'],
+      at: entry.at,
+      ...(typeof entry.reason === 'string' && entry.reason ? { reason: entry.reason } : {})
+    });
+    if (entries.length >= MAX_HISTORY_ENTRIES) break;
+  }
+  return entries;
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -104,7 +173,7 @@ export class UpdateManager {
   private readonly pinnedPublicKeyPem?: string;
 
   private installId = '';
-  private persisted: PersistedUpdateState = { schemaVersion: 1, installId: '' };
+  private persisted: PersistedUpdateState = { schemaVersion: 1, installId: '', history: [] };
   private channel: UpdateChannel = 'stable';
   private autoUpdate = true;
   private phase: UpdatePhase = 'idle';
@@ -176,12 +245,17 @@ export class UpdateManager {
     const blockedBySession =
       this.sessionActive &&
       ['available', 'blocked', 'downloading', 'verifying'].includes(this.phase);
+    const lastFeed = this.currentFeed();
     return {
       phase: this.phase,
       currentVersion: this.currentVersion,
       channel: this.channel,
       availableVersion: this.availableVersion,
-      releaseTag: this.releaseTag,
+      latestVersion: lastFeed?.version ?? this.availableVersion ?? this.manifest?.version,
+      releaseTag: this.releaseTag ?? lastFeed?.tag,
+      releasePublishedAt: lastFeed?.publishedAt,
+      releaseNotes: lastFeed?.notes,
+      history: [...(this.persisted.history ?? [])],
       message: this.message,
       artifactName: this.artifactName,
       artifactPath: this.artifactPath,
@@ -198,6 +272,33 @@ export class UpdateManager {
     };
   }
 
+  private currentFeed(): PersistedFeed | undefined {
+    const feed = this.persisted.lastFeed;
+    if (!feed || feed.channel !== this.channel) return undefined;
+    return feed;
+  }
+
+  private recordHistory(
+    entry: Pick<UpdateHistoryEntry, 'version' | 'channel' | 'action'> & {
+      previousVersion?: string;
+      reason?: string;
+    }
+  ): void {
+    const record: UpdateHistoryEntry = {
+      id: randomUUID(),
+      version: entry.version,
+      ...(entry.previousVersion ? { previousVersion: entry.previousVersion } : {}),
+      channel: entry.channel,
+      action: entry.action,
+      at: new Date(this.now()).toISOString(),
+      ...(entry.reason ? { reason: entry.reason } : {})
+    };
+    this.persisted.history = [record, ...(this.persisted.history ?? [])].slice(
+      0,
+      MAX_HISTORY_ENTRIES
+    );
+  }
+
   setPreferences(preferences: UpdatePreferences): void {
     const channelChanged = preferences.channel !== this.channel;
     const autoChanged = preferences.autoUpdate !== this.autoUpdate;
@@ -212,10 +313,12 @@ export class UpdateManager {
       this.artifactPath = undefined;
       this.rolloutBucketValue = undefined;
       this.rolloutPercentValue = undefined;
+      this.persisted.lastFeed = undefined;
       this.phase = 'idle';
       this.message = `Update channel set to ${this.channel}.`;
       this.deferredAuto = false;
       this.clearAutoTimer();
+      void this.persist().catch(() => undefined);
       this.emit();
       return;
     }
@@ -378,6 +481,13 @@ export class UpdateManager {
       }
       this.verifyManifestSignature(manifest);
       this.persisted.lastCheckedAt = checkedAt;
+      this.persisted.lastFeed = {
+        channel: manifest.channel,
+        version: manifest.version,
+        tag: manifest.tag,
+        publishedAt: manifest.publishedAt,
+        notes: manifest.notes
+      };
       this.rolloutBucketValue = rolloutBucket(this.installId, manifest.channel, manifest.version);
       this.rolloutPercentValue = manifest.rolloutPercent;
       if (manifest.version === this.currentVersion && !manifest.rollback) {
@@ -529,8 +639,14 @@ export class UpdateManager {
         await unlink(downloadedPath).catch(() => undefined);
         this.readyDownload = undefined;
         this.artifactPath = finalPath;
+        this.recordHistory({
+          version: manifest.version,
+          channel: manifest.channel,
+          action: 'downloaded'
+        });
         this.phase = 'downloaded';
         this.message = `Update ${manifest.version} downloaded and verified (${artifact.name}); install it with your package manager.`;
+        await this.persist().catch(() => undefined);
         this.emit();
       }
     } catch (error) {
@@ -589,6 +705,13 @@ export class UpdateManager {
       at: new Date(this.now()).toISOString(),
       reason: 'manual rollback'
     };
+    this.recordHistory({
+      version: fromVersion,
+      previousVersion,
+      channel: pending?.channel ?? this.currentFeed()?.channel ?? this.channel,
+      action: 'rolled-back',
+      reason: 'manual rollback'
+    });
     await this.persist().catch(() => undefined);
     this.readyDownload = undefined;
     this.phase = 'rolled-back';
@@ -652,6 +775,12 @@ export class UpdateManager {
     };
     this.persisted.pendingUpdate = pending;
     this.persisted.lastUpdate = undefined;
+    this.recordHistory({
+      version: manifest.version,
+      previousVersion: this.currentVersion,
+      channel: manifest.channel,
+      action: 'installed'
+    });
     await this.persist();
     this.artifactName = artifactName;
     this.artifactPath = target;
@@ -690,6 +819,13 @@ export class UpdateManager {
       at: new Date(this.now()).toISOString(),
       reason
     };
+    this.recordHistory({
+      version: pending.version,
+      previousVersion: pending.previousVersion,
+      channel: pending.channel,
+      action: 'rolled-back',
+      reason
+    });
     await this.persist().catch(() => undefined);
     this.readyDownload = undefined;
     this.phase = 'rolled-back';
@@ -747,6 +883,12 @@ export class UpdateManager {
       installedAt: pending.installedAt,
       healthyAt: new Date(this.now()).toISOString()
     };
+    this.recordHistory({
+      version: pending.version,
+      previousVersion: pending.previousVersion,
+      channel: pending.channel,
+      action: 'healthy'
+    });
     await this.persist().catch(() => undefined);
     this.healthStartAt = null;
     this.phase = 'healthy';
@@ -799,17 +941,21 @@ export class UpdateManager {
         if (!parsed || typeof parsed !== 'object' || typeof parsed.installId !== 'string' || !parsed.installId) {
           throw new Error('invalid update state');
         }
+        let lastFeed = normalizeLastFeed(parsed.lastFeed);
+        if (lastFeed && lastFeed.channel !== this.channel) lastFeed = undefined;
         this.persisted = {
           schemaVersion: 1,
           installId: parsed.installId,
           lastCheckedAt: parsed.lastCheckedAt,
+          lastFeed,
+          history: normalizeHistory(parsed.history),
           lastUpdate: parsed.lastUpdate,
           lastRollback: parsed.lastRollback,
           pendingUpdate: parsed.pendingUpdate
         };
         this.installId = parsed.installId;
       } catch {
-        this.persisted = { schemaVersion: 1, installId: randomUUID() };
+        this.persisted = { schemaVersion: 1, installId: randomUUID(), history: [] };
         this.installId = this.persisted.installId;
         await this.persist();
       }

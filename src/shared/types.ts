@@ -247,12 +247,28 @@ export interface UpdateManifest {
   manifestSignature: UpdateManifestSignature;
 }
 
+export type UpdateHistoryAction = 'installed' | 'downloaded' | 'healthy' | 'rolled-back';
+
+export interface UpdateHistoryEntry {
+  id: string;
+  version: string;
+  previousVersion?: string;
+  channel: UpdateChannel;
+  action: UpdateHistoryAction;
+  at: string;
+  reason?: string;
+}
+
 export interface UpdateState {
   phase: UpdatePhase;
   currentVersion: string;
   channel: UpdateChannel;
   availableVersion?: string;
+  latestVersion?: string;
   releaseTag?: string;
+  releasePublishedAt?: string;
+  releaseNotes?: string;
+  history: UpdateHistoryEntry[];
   message?: string;
   artifactName?: string;
   artifactPath?: string;

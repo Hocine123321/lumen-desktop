@@ -78,6 +78,7 @@ const updatedVersion = `${Number.isFinite(appMajor) ? appMajor + 1 : 1}.0.0`;
 let server: Server;
 let app: ElectronApplication;
 let page: Page;
+let feedBaseUrl = '';
 let targetPath = '';
 let artifactPath = '';
 let originalBytes: Buffer;
@@ -127,6 +128,7 @@ test.describe.serial('Lumen signed updates', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('update test server has no port');
     const baseUrl = `http://127.0.0.1:${address.port}`;
+    feedBaseUrl = `${baseUrl}/updates`;
 
     const base: ManifestLike = {
       schemaVersion: 1,
@@ -174,7 +176,7 @@ test.describe.serial('Lumen signed updates', () => {
         LUMEN_PROVIDER: 'scripted',
         LUMEN_DISABLE_GLOBAL_SHORTCUTS: '1',
         LUMEN_UPDATE_DISABLED: '1',
-        LUMEN_UPDATE_FEED_BASE: `${baseUrl}/updates`,
+        LUMEN_UPDATE_FEED_BASE: feedBaseUrl,
         LUMEN_UPDATE_TARGET: targetPath,
         LUMEN_UPDATE_NO_RELAUNCH: '1',
         LUMEN_USER_DATA_DIR: userDataDir,
@@ -210,6 +212,30 @@ test.describe.serial('Lumen signed updates', () => {
     );
     await expect(page.getByTestId('update-status')).toContainText('rollout 100%');
     expect(readFileSync(targetPath)).toEqual(originalBytes);
+
+    await page.getByTestId('nav-session').click();
+    await page.getByTestId('app-mode-product').click();
+    await expect(page.getByTestId('updates-indicator')).toBeVisible();
+    await expect(page.getByTestId('updates-indicator')).toContainText(`v${updatedVersion}`);
+    await expect(page.getByTestId('updates-banner')).toBeVisible();
+    await page.getByTestId('updates-banner-whats-new').click();
+    await expect(page.getByTestId('updates-center')).toBeVisible();
+    await expect(page.getByTestId('updates-center-status')).toContainText('Update available');
+    await expect(page.getByTestId('updates-center-whats-new')).toContainText(
+      'Signed auto-update e2e test'
+    );
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('updates-center')).toHaveCount(0);
+    await page.getByTestId('updates-banner-dismiss').click();
+    await expect(page.getByTestId('updates-banner')).toHaveCount(0);
+    await expect(page.getByTestId('updates-indicator')).toBeVisible();
+    await page.getByTestId('updates-indicator').click();
+    await expect(page.getByTestId('updates-center')).toBeVisible();
+    await page.getByTestId('updates-center-close').click();
+    await expect(page.getByTestId('updates-center')).toHaveCount(0);
+    await page.getByTestId('app-mode-lab').click();
+    await expect(page.getByTestId('updates-indicator')).toHaveCount(0);
+    await expect(page.getByTestId('updates-banner')).toHaveCount(0);
 
     await page.getByTestId('nav-session').click();
     await page.getByTestId('show-me').click();
@@ -249,7 +275,68 @@ test.describe.serial('Lumen signed updates', () => {
     await expect(page.getByTestId('update-status')).toContainText(
       `Last rollback: ${updatedVersion} → ${appVersion} (manual rollback)`
     );
+    await expect(page.getByTestId('settings-whats-new')).toContainText(
+      'Signed auto-update e2e test'
+    );
+    await expect(page.getByTestId('settings-update-history')).toContainText('Installed');
+    await expect(page.getByTestId('settings-update-history')).toContainText('Rolled back');
+    await expect(page.getByTestId('settings-update-history')).toContainText('manual rollback');
     expect(readFileSync(targetPath)).toEqual(originalBytes);
     expect(existsSync(artifactPath)).toBe(false);
+  });
+
+  test('installs and restarts with one click from the Updates center', async () => {
+    test.setTimeout(90_000);
+    const workDir = mkdtempSync(path.join(tmpdir(), 'lumen-update-oneclick-'));
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'lumen-update-oneclick-user-'));
+    const oneClickTarget = path.join(workDir, 'Lumen-x86_64.AppImage');
+    writeFileSync(oneClickTarget, originalBytes, { mode: 0o755 });
+    const secondApp = await electron.launch({
+      args: ['--no-sandbox', '.'],
+      env: {
+        ...process.env,
+        LUMEN_E2E: '1',
+        LUMEN_CAPTURE: 'fixture',
+        LUMEN_DRIVER: 'fixture',
+        LUMEN_PROVIDER: 'scripted',
+        LUMEN_DISABLE_GLOBAL_SHORTCUTS: '1',
+        LUMEN_UPDATE_DISABLED: '1',
+        LUMEN_UPDATE_FEED_BASE: feedBaseUrl,
+        LUMEN_UPDATE_TARGET: oneClickTarget,
+        LUMEN_UPDATE_NO_RELAUNCH: '1',
+        LUMEN_USER_DATA_DIR: userDataDir,
+        GEMINI_API_KEY: ''
+      }
+    });
+    try {
+      const secondPage = await secondApp.firstWindow();
+      await secondPage.waitForLoadState('domcontentloaded');
+      await expect(secondPage.getByTestId('status')).toHaveText(/idle/i);
+      await expect(secondPage.getByTestId('app-mode-product')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await expect(secondPage.getByTestId('updates-indicator')).toBeVisible();
+      await expect(secondPage.getByTestId('updates-banner')).toHaveCount(0);
+      await secondPage.getByTestId('updates-indicator').click();
+      await expect(secondPage.getByTestId('updates-center')).toBeVisible();
+      await secondPage.getByTestId('updates-center-check').click();
+      await expect(secondPage.getByTestId('updates-center-status')).toContainText(
+        'Update available',
+        { timeout: 15_000 }
+      );
+      await expect(secondPage.getByTestId('updates-center-whats-new')).toContainText(
+        'Signed auto-update e2e test'
+      );
+      await secondPage.getByTestId('update-install-restart').click();
+      await expect(secondPage.getByTestId('updates-center-status')).toContainText('Restarting', {
+        timeout: 20_000
+      });
+      expect(readFileSync(oneClickTarget)).toEqual(artifactBytes);
+      expect(existsSync(`${oneClickTarget}.previous`)).toBe(true);
+      await expect(secondPage.getByTestId('updates-center-history')).toContainText('Installed');
+    } finally {
+      await secondApp.close();
+    }
   });
 });

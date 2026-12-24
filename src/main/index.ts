@@ -122,6 +122,7 @@ let overlay: OverlayController | null = null;
 let capture: LiveCaptureService | null = null;
 let settingsStore: SettingsStore | null = null;
 let updateManager: UpdateManager | null = null;
+let lastLoggedUpdateState = '';
 let voiceSession: VoiceSession | null = null;
 let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
@@ -1490,6 +1491,22 @@ void app.whenReady().then(async () => {
     channel: currentSettings.updateChannel,
     autoUpdate: currentSettings.autoUpdate,
     onState: (state) => {
+      const stateKey = `${state.phase}|${state.message ?? ''}`;
+      if (stateKey !== lastLoggedUpdateState) {
+        lastLoggedUpdateState = stateKey;
+        const level: DiagnosticLevel =
+          state.phase === 'error'
+            ? 'error'
+            : state.phase === 'rolled-back' || state.phase === 'blocked'
+              ? 'warn'
+              : 'info';
+        diag(
+          level,
+          'updates',
+          `Update ${state.phase}${state.message ? `: ${state.message}` : ''}`,
+          state.availableVersion ? `available=${state.availableVersion}` : undefined
+        );
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:state', state);
       }
@@ -1530,11 +1547,14 @@ void app.whenReady().then(async () => {
 
   registerShortcuts(sendSessionCommand);
 
-  if (process.env.LUMEN_UPDATE_DISABLED !== '1' && currentSettings.autoUpdate) {
+  if (process.env.LUMEN_UPDATE_DISABLED !== '1') {
     const delayMs = Math.max(200, Number(process.env.LUMEN_UPDATE_AUTO_DELAY_MS ?? 2500) || 2500);
     autoUpdateTimer = setTimeout(() => {
       autoUpdateTimer = null;
-      void updateManager?.runAutoUpdate().catch(() => undefined);
+      const task = currentSettings.autoUpdate
+        ? updateManager?.runAutoUpdate()
+        : updateManager?.checkForUpdates();
+      void task?.catch(() => undefined);
     }, delayMs);
   }
 
