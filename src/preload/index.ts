@@ -4,12 +4,18 @@ import type {
   CaptureFrame,
   CustomProviderTestResult,
   DesktopObservation,
+  DiagnosticEntry,
+  DiagnosticInfo,
+  DiagnosticLevel,
   DriverResult,
   LumenApi,
   OpenCodeModel,
   OverlayState,
   Plan,
   PlanStep,
+  RealTestId,
+  RealTestPlannerSelection,
+  RealTestResult,
   ResolvedTarget,
   SemanticTarget,
   Settings,
@@ -70,6 +76,26 @@ const api: LumenApi = {
   showWindow: () => ipcRenderer.invoke('window:show') as Promise<void>,
   focusTargetWindow: (target) =>
     ipcRenderer.invoke('window:focus', target) as Promise<{ ok: boolean; detail: string }>,
+  logsList: (limit?: number) =>
+    ipcRenderer.invoke('logs:list', limit) as Promise<DiagnosticEntry[]>,
+  logsClear: () => ipcRenderer.invoke('logs:clear') as Promise<void>,
+  logsExport: () => ipcRenderer.invoke('logs:export') as Promise<string>,
+  logsCopy: () => ipcRenderer.invoke('logs:copy') as Promise<boolean>,
+  logsReveal: () =>
+    ipcRenderer.invoke('logs:reveal') as Promise<{ ok: boolean; detail: string }>,
+  logsInfo: () => ipcRenderer.invoke('logs:info') as Promise<DiagnosticInfo>,
+  logFromRenderer: (level: DiagnosticLevel, category: string, message: string) =>
+    ipcRenderer.invoke('logs:write', { level, category, message }) as Promise<void>,
+  onLogEntry: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, entry: DiagnosticEntry) =>
+      callback(entry);
+    ipcRenderer.on('logs:entry', listener);
+    return () => ipcRenderer.removeListener('logs:entry', listener);
+  },
+  runRealTest: (request: {
+    testId: RealTestId;
+    planner: RealTestPlannerSelection;
+  }) => ipcRenderer.invoke('tests:run', request) as Promise<RealTestResult>,
   observe: () => ipcRenderer.invoke('desktop:observe') as Promise<DesktopObservation>,
   resolveTarget: (target: SemanticTarget) =>
     ipcRenderer.invoke('target:resolve', target) as Promise<ResolvedTarget | null>,

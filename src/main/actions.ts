@@ -143,7 +143,7 @@ function focusRequestFromSemantic(
   requireWindowIdentity = false
 ): WindowFocusTarget | null {
   if (!target || isScratchTarget(target)) return null;
-  if (isLumenApp(target.app) && !target.window && target.role !== 'window') return null;
+  if (isLumenApp(target.app)) return null;
   const title = target.window || (target.role === 'window' ? target.label : undefined);
   if (!target.app && !title) return null;
   if (requireWindowIdentity && !target.app && !title) return null;
@@ -354,6 +354,14 @@ export class ActionExecutor {
       }
       const request = focusRequestFromSemantic(step.target, true);
       if (!request) {
+        if (isLumenApp(step.target.app)) {
+          return {
+            ok: true,
+            verified: true,
+            detail: `Lumen itself is already in front (${describeTarget(step.target)}).`,
+            driver: driver.name
+          };
+        }
         return {
           ok: false,
           verified: false,

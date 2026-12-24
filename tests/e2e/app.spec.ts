@@ -368,4 +368,22 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
     await page.getByTestId('gemini-key').fill('test-key');
     await expect(page.getByTestId('settings-save-status')).toContainText('Unsaved changes');
   });
+
+  test('opens Tests & logs, counts click-target clicks, and streams diagnostic logs', async () => {
+    await page.getByTestId('nav-tests').click();
+    await expect(page.getByTestId('tests-logs-panel')).toBeVisible();
+    await expect(page.getByTestId('real-test-planner')).toBeVisible();
+    const target = page.getByTestId('real-test-click-target');
+    await expect(target).toHaveAttribute('data-click-count', '0');
+    await target.click();
+    await target.click();
+    await expect(target).toHaveAttribute('data-click-count', '2');
+    await expect(page.getByTestId('real-test-click-count')).toContainText('2 clicks');
+    await expect(page.getByTestId('diagnostics-list')).toBeVisible();
+    await expect(page.getByTestId('diagnostics-list').locator('.diag-entry').first()).toBeVisible();
+    await expect(page.getByTestId('logs-level-filter')).toBeVisible();
+    await expect(page.getByTestId('logs-search')).toBeVisible();
+    await page.getByTestId('nav-session').click();
+    await expect(page.getByTestId('status')).toBeVisible();
+  });
 });

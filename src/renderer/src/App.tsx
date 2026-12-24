@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon, type IconName } from './icons';
+import RealTestsPanel from './RealTestsPanel';
 import { appendTranscript } from './voiceAudio';
 import { VoiceAudioEngine } from './voiceEngine';
 import {
@@ -142,6 +143,10 @@ type VoiceUiStatus =
   | 'muted'
   | 'error';
 
+type AppView = 'session' | 'settings' | 'tests';
+
+const VIEW_TAB_ORDER: AppView[] = ['session', 'settings', 'tests'];
+
 const VOICE_STATUS_LABELS: Record<VoiceUiStatus, string> = {
   idle: 'Idle',
   connecting: 'Connecting…',
@@ -262,7 +267,7 @@ export default function App() {
   const [savedSettingsJson, setSavedSettingsJson] = useState('');
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showOpencodeKey, setShowOpencodeKey] = useState(false);
-  const [view, setView] = useState<'session' | 'settings'>('session');
+  const [view, setView] = useState<AppView>('session');
   const [settingsTab, setSettingsTab] = useState<'providers' | 'updates'>('providers');
 
   const [captureFrame, setCaptureFrame] = useState<CaptureFrame | null>(null);
@@ -328,6 +333,7 @@ export default function App() {
   const toggleSessionRef = useRef<() => void>(() => undefined);
   const sessionTabRef = useRef<HTMLButtonElement | null>(null);
   const settingsTabRef = useRef<HTMLButtonElement | null>(null);
+  const testsTabRef = useRef<HTMLButtonElement | null>(null);
   const providersTabRef = useRef<HTMLButtonElement | null>(null);
   const updatesTabRef = useRef<HTMLButtonElement | null>(null);
   const approvalModalRef = useRef<HTMLDivElement | null>(null);
@@ -337,6 +343,9 @@ export default function App() {
       { id: newId(), time: logTime(), level, message },
       ...previous
     ].slice(0, 160));
+    void window.lumen
+      .logFromRenderer(level, 'renderer', message)
+      .catch(() => undefined);
   };
 
   const updateScratch = (value: string): void => {
@@ -1716,8 +1725,18 @@ export default function App() {
       if (now - lastEscape < 1000) stopSessionRef.current();
       lastEscape = now;
     };
+    const onSetView = (event: Event): void => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail === 'session' || detail === 'settings' || detail === 'tests') {
+        setView(detail);
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('lumen:set-view', onSetView);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('lumen:set-view', onSetView);
+    };
   }, []);
 
   useEffect(() => {
@@ -1950,20 +1969,27 @@ export default function App() {
 
   const handleViewTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
-    current: 'session' | 'settings'
+    current: AppView
   ): void => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const next: 'session' | 'settings' =
+    const index = VIEW_TAB_ORDER.indexOf(current);
+    const next: AppView =
       event.key === 'Home'
         ? 'session'
         : event.key === 'End'
-          ? 'settings'
-          : current === 'session'
-            ? 'settings'
-            : 'session';
+          ? 'tests'
+          : VIEW_TAB_ORDER[
+              (index + (event.key === 'ArrowRight' ? 1 : VIEW_TAB_ORDER.length - 1)) %
+                VIEW_TAB_ORDER.length
+            ];
     setView(next);
-    (next === 'session' ? sessionTabRef : settingsTabRef).current?.focus();
+    const refs: Record<AppView, { current: HTMLButtonElement | null }> = {
+      session: sessionTabRef,
+      settings: settingsTabRef,
+      tests: testsTabRef
+    };
+    refs[next].current?.focus();
   };
 
   const handleSettingsTabKeyDown = (
@@ -2033,6 +2059,22 @@ export default function App() {
           >
             <Icon name="sliders" size={16} />
             Settings
+          </button>
+          <button
+            ref={testsTabRef}
+            type="button"
+            role="tab"
+            id="view-tab-tests"
+            aria-selected={view === 'tests'}
+            aria-controls="view-panel-tests"
+            tabIndex={view === 'tests' ? 0 : -1}
+            className={`view-tab ${view === 'tests' ? 'is-active' : ''}`}
+            data-testid="nav-tests"
+            onClick={() => setView('tests')}
+            onKeyDown={(event) => handleViewTabKeyDown(event, 'tests')}
+          >
+            <Icon name="terminal" size={16} />
+            Tests &amp; logs
           </button>
         </nav>
 
@@ -3059,7 +3101,7 @@ export default function App() {
               </div>
             </section>
           </div>
-        ) : (
+        ) : view === 'settings' ? (
           <div
             id="view-panel-settings"
             role="tabpanel"
@@ -3830,7 +3872,20 @@ export default function App() {
               </div>
             )}
           </div>
-        )}
+        ) : null}
+        <RealTestsPanel
+          provider={provider}
+          apiKey={apiKey}
+          opencodeApiKey={opencodeApiKey}
+          opencodeModel={opencodeModel}
+          customProviders={customProviders}
+          customProviderId={customProviderId}
+          settingsLoaded={settingsLoaded}
+          settingsDirty={settingsDirty}
+          sessionBusy={controlsBusy}
+          hidden={view !== 'tests'}
+          onOpenSettings={openSettingsForKey}
+        />
       </main>
 
       {session.status === 'awaiting_approval' && session.plan && approvalStep && (

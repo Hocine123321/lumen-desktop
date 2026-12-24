@@ -39,6 +39,7 @@ export interface LiveCaptureOptions {
   onState: (state: LivePerceptionState) => void;
   getExcludeRects?: () => Rect[];
   preloadPath?: string;
+  onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
 function escapeXml(value: string): string {
@@ -178,6 +179,7 @@ export class LiveCaptureService implements CaptureAccess {
       };
       this.emitState(true);
       this.scheduleFixture(0);
+      this.options.onLog?.('info', 'Fixture capture started.');
       return { ok: true, detail: 'Fixture capture started.' };
     }
 
@@ -196,16 +198,16 @@ export class LiveCaptureService implements CaptureAccess {
     this.refreshNotice();
     this.emitState(true);
     this.startWorker();
-    return {
-      ok: true,
-      detail:
-        platform === 'wayland'
-          ? 'Native Wayland PipeWire portal capture starting.'
-          : 'Continuous live screen capture starting.'
-    };
+    const detail =
+      platform === 'wayland'
+        ? 'Native Wayland PipeWire portal capture starting.'
+        : 'Continuous live screen capture starting.';
+    this.options.onLog?.('info', detail);
+    return { ok: true, detail };
   }
 
   stop(): void {
+    const wasRunning = this.running;
     this.running = false;
     this.clearTimers();
     this.stopWorker();
@@ -221,6 +223,7 @@ export class LiveCaptureService implements CaptureAccess {
       };
       this.emitState(true);
     }
+    if (wasRunning) this.options.onLog?.('info', 'Capture stopped.');
   }
 
   dispose(): void {
@@ -465,6 +468,7 @@ export class LiveCaptureService implements CaptureAccess {
     this.extraNotice = notice;
     this.refreshNotice();
     this.emitState(true);
+    this.options.onLog?.('warn', notice);
     this.scheduleFallback(0);
   }
 
@@ -704,6 +708,7 @@ export class LiveCaptureService implements CaptureAccess {
 
   private handleWorkerError(message: string): void {
     if (!this.running) return;
+    this.options.onLog?.('warn', message);
     if (!this.latestSnapshot) {
       this.startFallback(`Live capture failed: ${message.slice(0, 140)}`);
       return;

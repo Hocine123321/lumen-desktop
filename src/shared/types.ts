@@ -404,6 +404,40 @@ export interface VoiceStartResult {
   detail: string;
 }
 
+export type DiagnosticLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface DiagnosticEntry {
+  id: string;
+  timestamp: string;
+  level: DiagnosticLevel;
+  category: string;
+  message: string;
+  data?: string;
+}
+
+export interface DiagnosticInfo {
+  directory: string;
+  file: string;
+  entryCount: number;
+}
+
+export type RealTestId = 'planner' | 'scratch' | 'click-target' | 'external-window';
+
+export type RealTestStatus = 'passed' | 'failed' | 'skipped';
+
+export interface RealTestPlannerSelection {
+  provider: ProviderId;
+  profileId?: string;
+}
+
+export interface RealTestResult {
+  testId: RealTestId;
+  status: RealTestStatus;
+  message: string;
+  durationMs: number;
+  details: string[];
+}
+
 export interface LumenApi {
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<Settings>;
@@ -422,6 +456,18 @@ export interface LumenApi {
   overlayUpdate(state: OverlayState): Promise<void>;
   showWindow(): Promise<void>;
   focusTargetWindow(target: SemanticTarget): Promise<{ ok: boolean; detail: string }>;
+  logsList(limit?: number): Promise<DiagnosticEntry[]>;
+  logsClear(): Promise<void>;
+  logsExport(): Promise<string>;
+  logsCopy(): Promise<boolean>;
+  logsReveal(): Promise<{ ok: boolean; detail: string }>;
+  logsInfo(): Promise<DiagnosticInfo>;
+  logFromRenderer(level: DiagnosticLevel, category: string, message: string): Promise<void>;
+  onLogEntry(callback: (entry: DiagnosticEntry) => void): () => void;
+  runRealTest(request: {
+    testId: RealTestId;
+    planner: RealTestPlannerSelection;
+  }): Promise<RealTestResult>;
   observe(): Promise<DesktopObservation>;
   resolveTarget(target: SemanticTarget): Promise<ResolvedTarget | null>;
   executeAction(step: PlanStep): Promise<ActionResult>;

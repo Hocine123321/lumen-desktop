@@ -38,6 +38,7 @@ export interface ObserveOptions {
   profile?: 'full' | 'fast';
   targetHint?: SemanticTarget | null;
   freshAfter?: number;
+  extraTargets?: ResolvedTarget[];
 }
 
 export function scratchResolvedTarget(bounds: Rect): ResolvedTarget {
@@ -140,7 +141,13 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
     ? `${options.excludeRect.x},${options.excludeRect.y},${options.excludeRect.width},${options.excludeRect.height}`
     : 'none';
   const pidKey = [...(options.excludePids ?? [])].sort((a, b) => a - b).join(',');
-  const cacheKey = `${profile}|${rectKey}|${pidKey}|${options.freshAfter ? 'fresh' : 'cached'}`;
+  const extraKey = (options.extraTargets ?? [])
+    .map(
+      (target) =>
+        `${target.label}:${target.app ?? ''}:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}`
+    )
+    .join('|');
+  const cacheKey = `${profile}|${rectKey}|${pidKey}|${options.freshAfter ? 'fresh' : 'cached'}|${extraKey}`;
   if (
     cache &&
     cache.key === cacheKey &&
@@ -302,18 +309,24 @@ export async function observeDesktop(options: ObserveOptions): Promise<DesktopOb
   if (ocrNotice) notices.push(ocrNotice);
   const scratchBounds: Rect = options.excludeRect ?? fallbackScratchBounds(display);
   const scratch = scratchResolvedTarget(scratchBounds);
-  const targets = buildUiGraph({
-    accessibility: accessibilityTargets,
-    ocr: ocrTargets,
-    activeWindow,
-    scratch,
-    // Mask OCR text inside Lumen's own window only while Lumen is on top.
-    // Accessibility targets from other apps are kept even when they overlap
-    // Lumen's bounds, and the window focus step brings them forward before
-    // acting.
-    excludeRect: activeIsOwn ? options.excludeRect ?? null : null,
-    display
-  });
+  const targets = [
+    ...buildUiGraph({
+      accessibility: accessibilityTargets,
+      ocr: ocrTargets,
+      activeWindow,
+      scratch,
+      // Mask OCR text inside Lumen's own window only while Lumen is on top.
+      // Accessibility targets from other apps are kept even when they overlap
+      // Lumen's bounds, and the window focus step brings them forward before
+      // acting.
+      excludeRect: activeIsOwn ? options.excludeRect ?? null : null,
+      display
+    }),
+    ...(options.extraTargets ?? []).map((target) => ({
+      ...target,
+      bounds: { ...target.bounds }
+    }))
+  ];
 
   const observation: DesktopObservation = {
     activeWindow,

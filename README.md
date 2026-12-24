@@ -7,7 +7,8 @@ This is **Plan 1 of 2**: a proven vertical slice, not the final polished rewrite
 ## What works
 
 - Electron app for **Linux x64** with native Wayland or X11/XWayland sessions (`--ozone-platform` selected from the session; `LUMEN_FORCE_X11=1` forces X11).
-- Two-view interface: a focused **Session** sidebar, a readable plan and transcript workspace, and a dedicated **Settings** area for providers and updates, with icons, keyboard tab navigation, responsive layout, and clear empty, loading, error, approval, and update states.
+- Interface with a focused **Session** sidebar, a readable plan and transcript workspace, a dedicated **Settings** area for providers and updates, and a **Tests &amp; logs** area, with icons, keyboard tab navigation, responsive layout, and clear empty, loading, error, approval, and update states.
+- **Tests &amp; logs:** a third top-level view with a real-world test suite that runs against your selected live AI planner and the real desktop, plus a local diagnostic log viewer with level/category/search filters, copy, open log folder, and clear.
 - Live capture worker: `getDisplayMedia` with the XDG portal PipeWire path on Wayland and the Electron screen source on X11, change-detection metadata at 15–30 FPS (adaptive 30→20→12→8), bounded in-memory snapshots, coalesced preview frames, a single display-media worker retry before falling back, and a deterministic fixture or slower desktopCapturer fallback marked in the perception status.
 - Semantic targeting: a de-duplicated UI graph built from **accessibility first** (AT-SPI over D-Bus), **OCR fallback** (`tesseract`), and an optional vision adapter seam; active-window/app preference, enabled/focused/selected/checked state signals, and visible targets ranked and resolved to real screen bounds.
 - Native Wayland bridge: on Sway (when `SWAYSOCK` is available) Lumen reads window geometry and the focused window over sway's IPC, so GTK's window-relative accessibility extents are offset to screen coordinates for positioned or tiled windows and active-window preference works; it also floats and positions the highlight overlay through sway and focuses Lumen for keyboard input. Other compositors fall back to AT-SPI's active state and screen-origin extents.
@@ -86,6 +87,19 @@ The `.deb` declares dependencies on `xdotool`, `tesseract-ocr`, `at-spi2-core`, 
 9. Driver selection, overlay highlights, and the session timer live under **Advanced controls** in Run setup; the Practice field at the bottom of the sidebar lets you test typing safely.
 
 Global shortcuts: `Ctrl/Cmd+Shift+Space` toggles a session run, `Ctrl/Cmd+Shift+X` stops. Shortcuts are disabled in the Playwright runs.
+
+## Real-world tests and diagnostic logs
+
+Open **Tests &amp; logs** in the top navigation to run Lumen end to end with a real AI planner and the real desktop:
+
+- **Live AI makes a plan** observes the desktop, sends the observation to your selected live planner, and checks that a valid plan comes back. Nothing is clicked or typed.
+- **AI types in the scratch field** asks the live planner to type a random note into the Lumen scratch field, runs the real typing action, and verifies the field contains the text.
+- **AI clicks the Test button** asks the live planner to click the large **Click target** button on the Tests page with the real mouse driver and checks the click count increases by one.
+- **AI clicks OK in a temporary window** opens a small temporary dialog (`zenity`, Python GTK 3, or Tkinter) and asks the live planner to click its OK button. It is skipped when no GUI dialog toolkit is available.
+
+Choose the live planner in the panel: Gemini, OpenCode, or any saved custom provider profile. Scripted mode is not accepted. The tests use saved settings, so save settings first, and keep the Tests page open while they run; a running session is paused from the panel so clicks reach the right window. Action tests are skipped when the fixture driver is active (`LUMEN_DRIVER=fixture` or Driver = Fixture). Tests never send or delete anything, and plans are validated before any action runs: approval-gated steps, send, delete, scroll, and key steps are rejected for the action tests.
+
+Every test and outcome is recorded in the **Diagnostic logs** panel and in the local log file at `<userData>/logs/lumen.log` (rotated at about 2 MB, keeping one previous file). Logs cover app startup, settings, capture start/stop and fallbacks, observations, target resolution, window focus, planner requests and failures, actions, and real-world tests. The in-app viewer supports level, category, and text filters, refresh, copy logs, open the log folder, and clear logs. API keys, custom provider header values, and common Bearer/`key=` token patterns are redacted before anything is written or streamed to the UI. Logs stay on this computer and never include screenshots.
 
 ## Scripted test mode
 
@@ -210,6 +224,8 @@ GitHub Actions:
 ## Layout
 
 - `src/main/` — Electron main: capture, overlay, desktop capture helpers, settings, shortcuts, IPC.
+- `src/main/diagnostics.ts` — local diagnostic log (ring buffer, file rotation, secret redaction, live stream).
+- `src/main/realTests.ts` — real-world test runner (live planner, desktop observation, verified actions).
 - `src/main/accessibility.ts` — AT-SPI accessibility scan over D-Bus.
 - `src/main/ocr.ts` — Tesseract OCR scan and TSV parsing.
 - `src/main/observe.ts` — combines active window, accessibility, and OCR into one observation.
@@ -227,8 +243,9 @@ GitHub Actions:
 - `.github/workflows/channel.yml` — manual stable/beta rollout and rollback control.
 - `src/preload/` — typed context bridge.
 - `src/renderer/` — React UI, icons, and CSS.
-- `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
-- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, Wayland geometry alignment, update manager, release signing scripts, policy, state machine, providers, helpers).
+- `src/renderer/src/RealTestsPanel.tsx` — Tests &amp; logs view (planner selector, real-world test cards, click target, diagnostic log viewer).
+- `src/shared/` — types, Zod schemas, state machine, policy, target helpers, scripted provider, real-world test catalog/validation, shared planner prompt, Gemini adapter, OpenCode adapter, custom provider adapter and header helpers, AT-SPI role mapping.
+- `tests/unit/` — Vitest unit tests (desktop session, live frame diff, UI graph, resolver and vision seam, target state, control loop and replanning, ydotool builder, Wayland geometry alignment, update manager, release signing scripts, policy, state machine, providers, diagnostics log, real-world test runner and validation, helpers).
 - `tests/e2e/` — Playwright Electron tests under Xvfb (fixture capture/driver, scripted provider, missing-key voice steering, signed update install/rollback flow).
 - `tests/e2e-x11/` — Playwright Electron tests under Xvfb + openbox + D-Bus (real live capture metrics, OCR + `xdotool` actions, mode safety, approval approve/deny, real GTK AT-SPI targeting, scratch typing, automatic replan).
 - `tests/e2e-wayland/` / `scripts/run-wayland-e2e.sh` — Playwright Electron native Wayland test under headless sway + seatd/libinput + xdg-desktop-portal-wlr + PipeWire + ydotool (PipeWire capture, a positioned GTK target click, scratch-field typing, and the highlight overlay).

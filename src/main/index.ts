@@ -1,14 +1,18 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   ipcMain,
   Menu,
   screen,
-  session
+  session,
+  shell
 } from 'electron';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { OverlayController } from './overlay';
 import { SettingsStore, defaultSettings } from './settings';
 import { registerShortcuts, unregisterShortcuts } from './shortcuts';
@@ -29,12 +33,19 @@ import {
 import type {
   DesktopObservation,
   DesktopWindow,
+  DiagnosticLevel,
   LivePerceptionState,
+  Plan,
+  RealTestPlannerSelection,
+  RealTestResult,
   Rect,
   ReplanContext,
+  ResolvedTarget,
   SemanticTarget,
   Settings
 } from '../shared/types';
+import { isRealTestId } from '../shared/realTests';
+import { describeTarget, truncate } from '../shared/targets';
 import { requestGeminiPlan } from '../shared/geminiProvider';
 import { listOpenCodeModels, requestOpenCodePlan } from '../shared/opencodeProvider';
 import { requestCustomProviderPlan, testCustomProvider } from '../shared/customProvider';
@@ -49,6 +60,8 @@ import { detectPlatformSession, getPlatformActiveWindow } from './platform';
 import { getSwayWindowByPid, runSwayCommand, swaySocketPath } from './sway';
 import { focusWindowForTarget } from './windowFocus';
 import type { WindowFocusTarget } from '../shared/windowing';
+import { DiagnosticLog } from './diagnostics';
+import { runRealTest, type DialogHandle, type RealTestContext } from './realTests';
 
 const nativeWayland =
   process.env.XDG_SESSION_TYPE === 'wayland' || Boolean(process.env.WAYLAND_DISPLAY);
@@ -83,6 +96,43 @@ let autoUpdateTimer: NodeJS.Timeout | null = null;
 let currentSettings: Settings = defaultSettings();
 let ownWindowBoundsCache: Rect | null = null;
 let lastExternalWindow: DesktopWindow | null = null;
+let diagnostics: DiagnosticLog | null = null;
+let syntheticTargets: ResolvedTarget[] = [];
+let realTestRunning = false;
+let cachedDialogTool: DialogTool | null | undefined;
+
+type DialogTool = 'zenity' | 'gtk' | 'tk';
+const execFileAsync = promisify(execFile);
+
+function diag(
+  level: DiagnosticLevel,
+  category: string,
+  message: string,
+  data?: string
+): void {
+  diagnostics?.log(level, category, message, data);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function collectSecrets(settings: Settings): string[] {
+  const secrets: string[] = [];
+  if (settings.geminiApiKey) secrets.push(settings.geminiApiKey);
+  if (settings.opencodeApiKey) secrets.push(settings.opencodeApiKey);
+  for (const profile of settings.customProviders) {
+    if (profile.apiKey) secrets.push(profile.apiKey);
+    for (const value of Object.values(profile.headers ?? {})) {
+      if (value) secrets.push(value);
+    }
+  }
+  for (const name of ['GEMINI_API_KEY', 'OPENCODE_API_KEY']) {
+    const value = process.env[name];
+    if (value) secrets.push(value);
+  }
+  return secrets;
+}
 
 const xdotoolDriver = new XdotoolDriver();
 const ydotoolDriver = new YdotoolDriver();
@@ -253,7 +303,8 @@ async function observeForApp(options: {
       capture: capture ?? undefined,
       profile: options.profile,
       targetHint: options.targetHint ?? null,
-      freshAfter: temporarilyHidden ? hiddenAt : undefined
+      freshAfter: temporarilyHidden ? hiddenAt : undefined,
+      extraTargets: syntheticTargets
     });
     if (
       observation.activeWindow &&
@@ -264,6 +315,21 @@ async function observeForApp(options: {
     ) {
       lastExternalWindow = observation.activeWindow;
     }
+    const accessibilityCount = observation.targets.filter(
+      (target) => target.source === 'accessibility'
+    ).length;
+    const activeLabel = observation.activeWindow
+      ? `${truncate(observation.activeWindow.title, 60)} (${observation.activeWindow.app})`
+      : 'no active window';
+    diag(
+      'debug',
+      'observe',
+      `Observed ${activeLabel}: ${observation.targets.length} targets (${accessibilityCount} accessibility, ${
+        observation.targets.length - accessibilityCount
+      } OCR); accessibility ${observation.accessibility}, OCR ${observation.ocr}.`,
+      observation.notice ? `notice: ${observation.notice}` : undefined
+    );
+    if (observation.notice) diag('warn', 'observe', `Observation note: ${observation.notice}`);
     return observation;
   } finally {
     if (temporarilyHidden && mainWindow && !mainWindow.isDestroyed()) {
@@ -424,15 +490,364 @@ async function revealMainWindow(): Promise<void> {
   mainWindow.focus();
 }
 
+async function dispatchView(view: 'session' | 'settings' | 'tests'): Promise<void> {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    await mainWindow.webContents.executeJavaScript(
+      `window.dispatchEvent(new CustomEvent('lumen:set-view', { detail: ${JSON.stringify(view)} }));`,
+      true
+    );
+  } catch {
+    // The renderer may not be ready yet.
+  }
+}
+
+async function runInRenderer<T>(code: string, fallback: T): Promise<T> {
+  if (!mainWindow || mainWindow.isDestroyed()) return fallback;
+  try {
+    return (await mainWindow.webContents.executeJavaScript(code, true)) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+interface ClickTargetDom {
+  count: number;
+  rect: { left: number; top: number; width: number; height: number } | null;
+}
+
+async function readScratchField(): Promise<string> {
+  const value = await runInRenderer<unknown>(
+    `(() => { const el = document.querySelector('[data-testid="scratch"]'); return el && typeof el.value === 'string' ? el.value : ''; })()`,
+    ''
+  );
+  return typeof value === 'string' ? value : '';
+}
+
+async function clearScratchField(): Promise<void> {
+  await runInRenderer<boolean>(
+    `(() => {
+      const el = document.querySelector('[data-testid="scratch"]');
+      if (!el) return false;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (setter) setter.call(el, ''); else el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`,
+    false
+  );
+}
+
+async function readClickTargetState(): Promise<{ count: number; bounds: Rect | null }> {
+  const dom = await runInRenderer<ClickTargetDom>(
+    `(() => {
+      const el = document.querySelector('[data-testid="real-test-click-target"]');
+      if (!el) return { count: 0, rect: null };
+      const count = Number(el.getAttribute('data-click-count') || '0');
+      const r = el.getBoundingClientRect();
+      return { count: Number.isFinite(count) ? count : 0, rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+    })()`,
+    { count: 0, rect: null }
+  );
+  const rect = dom.rect;
+  if (!rect || rect.width < 4 || rect.height < 4) {
+    return { count: dom.count, bounds: null };
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return { count: dom.count, bounds: null };
+  try {
+    const content = mainWindow.getContentBounds();
+    let originX = content.x;
+    let originY = content.y;
+    if (detectPlatformSession() === 'wayland' && ownWindowBoundsCache) {
+      const local = mainWindow.getBounds();
+      originX = ownWindowBoundsCache.x + (content.x - local.x);
+      originY = ownWindowBoundsCache.y + (content.y - local.y);
+    }
+    return {
+      count: dom.count,
+      bounds: {
+        x: Math.round(originX + rect.left),
+        y: Math.round(originY + rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height)
+      }
+    };
+  } catch {
+    return { count: dom.count, bounds: null };
+  }
+}
+
+async function prepareTestsPage(): Promise<void> {
+  await dispatchView('tests');
+  await delay(200);
+  const deadline = Date.now() + 1800;
+  while (Date.now() < deadline) {
+    const rect = await runInRenderer<{ width: number; height: number } | null>(
+      `(() => {
+        const el = document.querySelector('[data-testid="real-test-click-target"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { width: r.width, height: r.height };
+      })()`,
+      null
+    );
+    if (rect && rect.width > 4 && rect.height > 4) break;
+    await delay(120);
+  }
+  await revealMainWindow();
+  await delay(200);
+}
+
+async function ensureCaptureStarted(): Promise<void> {
+  if (!capture) throw new Error('Capture service is not ready.');
+  const state = capture.state();
+  if (
+    state.status === 'live' ||
+    state.status === 'starting' ||
+    state.status === 'degraded' ||
+    state.lastFrameAt
+  ) {
+    return;
+  }
+  const requested = process.env.LUMEN_CAPTURE === 'fixture' ? 'fixture' : 'auto';
+  const result = capture.start(requested);
+  diag(result.ok ? 'info' : 'warn', 'capture', `Capture start: ${result.detail}`);
+  if (!result.ok) throw new Error(result.detail);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const current = capture.state();
+    if (
+      current.status === 'live' ||
+      current.status === 'degraded' ||
+      current.status === 'error' ||
+      current.lastFrameAt
+    ) {
+      break;
+    }
+    await delay(120);
+  }
+}
+
+async function detectDialogTool(): Promise<DialogTool | null> {
+  if (cachedDialogTool !== undefined) return cachedDialogTool;
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    cachedDialogTool = null;
+    return null;
+  }
+  const canRun = async (command: string, args: string[]): Promise<boolean> => {
+    try {
+      await execFileAsync(command, args, { timeout: 4000 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await canRun('zenity', ['--version'])) {
+    cachedDialogTool = 'zenity';
+  } else if (
+    await canRun('python3', [
+      '-c',
+      "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk"
+    ])
+  ) {
+    cachedDialogTool = 'gtk';
+  } else if (
+    process.env.DISPLAY &&
+    (await canRun('python3', ['-c', 'import tkinter']))
+  ) {
+    cachedDialogTool = 'tk';
+  } else {
+    cachedDialogTool = null;
+  }
+  return cachedDialogTool;
+}
+
+const GTK_DIALOG_SCRIPT = [
+  'import sys, gi',
+  "gi.require_version('Gtk', '3.0')",
+  'from gi.repository import Gtk',
+  'w = Gtk.Window(title=sys.argv[1])',
+  'w.set_default_size(340, 140)',
+  "w.connect('destroy', Gtk.main_quit)",
+  'box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)',
+  'label = Gtk.Label(label=sys.argv[2])',
+  'box.pack_start(label, True, True, 0)',
+  "button = Gtk.Button(label='OK')",
+  "button.connect('clicked', lambda *_: w.destroy())",
+  'box.pack_start(button, False, False, 0)',
+  'w.add(box)',
+  'w.show_all()',
+  'Gtk.main()'
+].join('\n');
+
+const TK_DIALOG_SCRIPT = [
+  'import sys, tkinter as tk',
+  'root = tk.Tk()',
+  'root.title(sys.argv[1])',
+  'tk.Label(root, text=sys.argv[2]).pack(padx=18, pady=12)',
+  "tk.Button(root, text='OK', command=root.destroy).pack(pady=10)",
+  'root.mainloop()'
+].join('\n');
+
+async function launchDialog(title: string, marker: string): Promise<DialogHandle> {
+  const noop = async (): Promise<void> => undefined;
+  const tool = await detectDialogTool();
+  if (!tool) {
+    return {
+      ok: false,
+      detail:
+        'No GUI dialog toolkit is available (install zenity, or Python 3 with GTK 3 or Tkinter). Skipped.',
+      waitClosed: async () => false,
+      close: noop
+    };
+  }
+  let command = 'python3';
+  let args = ['-c', GTK_DIALOG_SCRIPT, title, marker];
+  if (tool === 'zenity') {
+    command = 'zenity';
+    args = ['--info', '--title', title, '--text', marker, '--ok-label', 'OK'];
+  } else if (tool === 'tk') {
+    args = ['-c', TK_DIALOG_SCRIPT, title, marker];
+  }
+  let exited = false;
+  let exitCode: number | null = null;
+  let spawnError = '';
+  let child: ReturnType<typeof spawn> | null = null;
+  try {
+    child = spawn(command, args, { stdio: 'ignore' });
+  } catch (error) {
+    return {
+      ok: false,
+      tool,
+      detail: `Could not open the temporary dialog: ${errorMessage(error)}`,
+      waitClosed: async () => false,
+      close: noop
+    };
+  }
+  child.on('exit', (code) => {
+    exited = true;
+    exitCode = code;
+  });
+  child.on('error', (error) => {
+    spawnError = error.message;
+    exited = true;
+    exitCode = null;
+  });
+  diag('info', 'real-test', `Opened temporary dialog with ${tool}`, `title=${title}`);
+  await delay(700);
+  if (exited && exitCode !== 0) {
+    return {
+      ok: false,
+      tool,
+      detail: `The dialog helper exited early: ${spawnError || `code ${String(exitCode)}`}`,
+      waitClosed: async () => false,
+      close: noop
+    };
+  }
+  return {
+    ok: true,
+    tool,
+    detail: `Dialog opened with ${tool}.`,
+    waitClosed: async (timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!exited && Date.now() < deadline) await delay(100);
+      return exited && exitCode === 0;
+    },
+    close: async () => {
+      const proc = child;
+      if (exited || !proc || proc.killed) return;
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        return;
+      }
+      const deadline = Date.now() + 1500;
+      while (!exited && Date.now() < deadline) await delay(80);
+      if (!exited) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // The process is already gone.
+        }
+      }
+    }
+  };
+}
+
+async function planForRealTest(
+  planner: RealTestPlannerSelection,
+  prompt: string,
+  observation: DesktopObservation
+): Promise<Plan> {
+  const label =
+    planner.provider === 'gemini'
+      ? 'Gemini'
+      : planner.provider === 'opencode'
+        ? 'OpenCode Console'
+        : planner.provider === 'custom'
+          ? 'Custom provider'
+          : 'Scripted';
+  diag(
+    'info',
+    'planner',
+    `${label} plan requested for a real-world test`,
+    `${observation.targets.length} targets`
+  );
+  try {
+    let plan: Plan;
+    if (planner.provider === 'gemini') {
+      const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
+      plan = await requestGeminiPlan({ apiKey, prompt, observation });
+    } else if (planner.provider === 'opencode') {
+      const apiKey = currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
+      plan = await requestOpenCodePlan({
+        apiKey,
+        prompt,
+        observation,
+        model: currentSettings.opencodeModel
+      });
+    } else if (planner.provider === 'custom') {
+      const profile = currentSettings.customProviders.find(
+        (entry) => entry.id === planner.profileId
+      );
+      if (!profile) {
+        throw new Error('The selected custom provider profile was not found in saved settings.');
+      }
+      plan = await requestCustomProviderPlan({ profile, prompt, observation });
+    } else {
+      throw new Error(
+        'Real-world tests need a live AI planner (Gemini, OpenCode, or custom). Scripted mode is not accepted.'
+      );
+    }
+    diag(
+      'info',
+      'planner',
+      `${label} plan received: ${plan.title}`,
+      `${plan.steps.length} steps`
+    );
+    return plan;
+  } catch (error) {
+    diag('error', 'planner', `${label} plan failed: ${errorMessage(error)}`);
+    throw error;
+  }
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:get-settings', async () => {
     currentSettings = applyEnvOverrides((await settingsStore?.load()) ?? currentSettings);
+    if (diagnostics) diagnostics.setSecrets(collectSecrets(currentSettings));
     return currentSettings;
   });
 
   ipcMain.handle('settings:save', async (_event, input: unknown) => {
     const parsed = settingsSchema.parse(input) as Settings;
     currentSettings = applyEnvOverrides((await settingsStore?.save(parsed)) ?? parsed);
+    if (diagnostics) diagnostics.setSecrets(collectSecrets(currentSettings));
+    diag(
+      'info',
+      'settings',
+      `Settings saved. Provider: ${currentSettings.provider}; mode: ${currentSettings.mode}; driver: ${currentSettings.driver}.`
+    );
     updateManager?.setPreferences({
       channel: currentSettings.updateChannel,
       autoUpdate: currentSettings.autoUpdate
@@ -484,11 +899,17 @@ function registerIpc(): void {
     if (!target.app && !target.window && target.role !== 'window') {
       return { ok: false, detail: 'That target has no app or window scope.' };
     }
-    return focusWindowForApp({
+    const result = await focusWindowForApp({
       app: target.app,
       window: target.window ?? (target.role === 'window' ? target.label : undefined),
       title: target.role === 'window' ? target.label : undefined
     });
+    diag(
+      result.ok ? 'info' : 'warn',
+      'window',
+      `Focus ${describeTarget(target)}: ${result.detail}`
+    );
+    return result;
   });
 
   ipcMain.handle('desktop:observe', async () => observeForApp());
@@ -496,18 +917,51 @@ function registerIpc(): void {
   ipcMain.handle('target:resolve', async (_event, input: unknown) => {
     if (input === null || input === undefined) return null;
     const target = semanticTargetSchema.parse(input);
-    return actionExecutor.resolveTarget(target);
+    const resolved = await actionExecutor.resolveTarget(target);
+    diag(
+      resolved ? 'debug' : 'warn',
+      'target',
+      resolved
+        ? `Resolved ${describeTarget(target)} → "${truncate(resolved.label, 80)}" (${resolved.source}, ${Math.round(
+            resolved.confidence * 100
+          )}%)`
+        : `Could not resolve ${describeTarget(target)}.`
+    );
+    return resolved;
   });
 
   ipcMain.handle('action:execute', async (_event, input: unknown) => {
     const step = planStepSchema.parse(input);
-    return actionExecutor.execute(step);
+    diag(
+      'info',
+      'action',
+      `Executing ${step.kind}: ${step.label}`,
+      step.target ? `target: ${describeTarget(step.target)}` : undefined
+    );
+    try {
+      const result = await actionExecutor.execute(step);
+      diag(
+        result.ok ? (result.verified ? 'info' : 'warn') : 'error',
+        'action',
+        `${step.kind} "${truncate(step.label, 80)}" ${
+          result.ok ? (result.verified ? 'verified' : 'unverified') : 'failed'
+        }: ${result.detail}`,
+        result.target
+          ? `at ${result.target.bounds.x},${result.target.bounds.y} ${result.target.bounds.width}×${result.target.bounds.height} (${result.driver})`
+          : `driver: ${result.driver}`
+      );
+      return result;
+    } catch (error) {
+      diag('error', 'action', `${step.kind} "${truncate(step.label, 80)}" failed: ${errorMessage(error)}`);
+      throw error;
+    }
   });
 
   ipcMain.handle('driver:smoke', async () => {
     await focusScratch();
     const driver = await resolveDriver(currentSettings.driver);
     if (!(await driver.isAvailable())) {
+      diag('warn', 'driver', 'Driver smoke test: driver is unavailable.');
       return { ok: false, detail: 'Driver is unavailable.', driver: 'fixture' };
     }
     const bounds = screen.getPrimaryDisplay().bounds;
@@ -516,8 +970,13 @@ function registerIpc(): void {
       x: bounds.x + Math.round(bounds.width / 2),
       y: bounds.y + Math.round(bounds.height / 2)
     });
-    if (!move.ok) return move;
-    return driver.run({ type: 'type', text: 'Lumen driver test' });
+    if (!move.ok) {
+      diag('error', 'driver', `Driver smoke test failed: ${move.detail}`);
+      return move;
+    }
+    const typed = await driver.run({ type: 'type', text: 'Lumen driver test' });
+    diag(typed.ok ? 'info' : 'error', 'driver', `Driver smoke test (${driver.name}): ${typed.detail}`);
+    return typed;
   });
 
   ipcMain.handle('provider:gemini', async (_event, input: unknown) => {
@@ -533,7 +992,15 @@ function registerIpc(): void {
         ? undefined
         : (replanContextSchema.parse(record.replan) as ReplanContext);
     const apiKey = currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '';
-    return requestGeminiPlan({ apiKey, prompt, observation, replan });
+    diag('info', 'planner', 'Gemini plan requested', `${observation.targets.length} targets`);
+    try {
+      const plan = await requestGeminiPlan({ apiKey, prompt, observation, replan });
+      diag('info', 'planner', `Gemini plan received: ${plan.title}`, `${plan.steps.length} steps`);
+      return plan;
+    } catch (error) {
+      diag('error', 'planner', `Gemini plan failed: ${errorMessage(error)}`);
+      throw error;
+    }
   });
 
   ipcMain.handle('provider:opencode', async (_event, input: unknown) => {
@@ -550,7 +1017,15 @@ function registerIpc(): void {
         : (replanContextSchema.parse(record.replan) as ReplanContext);
     const apiKey = currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
     const model = currentSettings.opencodeModel;
-    return requestOpenCodePlan({ apiKey, prompt, observation, replan, model });
+    diag('info', 'planner', 'OpenCode plan requested', `${observation.targets.length} targets`);
+    try {
+      const plan = await requestOpenCodePlan({ apiKey, prompt, observation, replan, model });
+      diag('info', 'planner', `OpenCode plan received: ${plan.title}`, `${plan.steps.length} steps`);
+      return plan;
+    } catch (error) {
+      diag('error', 'planner', `OpenCode plan failed: ${errorMessage(error)}`);
+      throw error;
+    }
   });
 
   ipcMain.handle('opencode:models', async (_event, input: unknown) => {
@@ -558,7 +1033,15 @@ function registerIpc(): void {
     const supplied = typeof record.apiKey === 'string' ? record.apiKey.trim() : '';
     const apiKey =
       supplied || currentSettings.opencodeApiKey || process.env.OPENCODE_API_KEY || '';
-    return listOpenCodeModels({ apiKey });
+    diag('info', 'planner', 'OpenCode model list requested');
+    try {
+      const models = await listOpenCodeModels({ apiKey });
+      diag('info', 'planner', `OpenCode model list received: ${models.length} models`);
+      return models;
+    } catch (error) {
+      diag('error', 'planner', `OpenCode model list failed: ${errorMessage(error)}`);
+      throw error;
+    }
   });
 
   ipcMain.handle('provider:custom', async (_event, input: unknown) => {
@@ -575,13 +1058,158 @@ function registerIpc(): void {
       record.replan === null || record.replan === undefined
         ? undefined
         : (replanContextSchema.parse(record.replan) as ReplanContext);
-    return requestCustomProviderPlan({ profile, prompt, observation, replan });
+    diag('info', 'planner', `Custom provider plan requested: ${profile.name}`, `${observation.targets.length} targets`);
+    try {
+      const plan = await requestCustomProviderPlan({ profile, prompt, observation, replan });
+      diag('info', 'planner', `Custom provider plan received: ${plan.title}`, `${plan.steps.length} steps`);
+      return plan;
+    } catch (error) {
+      diag('error', 'planner', `Custom provider plan failed: ${errorMessage(error)}`);
+      throw error;
+    }
   });
 
   ipcMain.handle('custom:test', async (_event, input: unknown) => {
     const record = (input ?? {}) as { profile?: unknown };
     const profile = customProviderConnectionSchema.parse(record.profile);
-    return testCustomProvider({ profile });
+    diag('info', 'planner', 'Custom provider connection test requested');
+    const result = await testCustomProvider({ profile });
+    diag(result.ok ? 'info' : 'warn', 'planner', `Custom provider connection test: ${result.message}`);
+    return result;
+  });
+
+  ipcMain.handle('logs:list', async (_event, input: unknown) => {
+    const limit = typeof input === 'number' && Number.isFinite(input) ? Math.floor(input) : 500;
+    return diagnostics?.list(limit) ?? [];
+  });
+
+  ipcMain.handle('logs:clear', async () => {
+    if (!diagnostics) return;
+    await diagnostics.clear();
+    diagnostics.log('info', 'logs', 'Logs cleared by user.');
+  });
+
+  ipcMain.handle('logs:export', async () => (diagnostics ? diagnostics.exportText() : ''));
+
+  ipcMain.handle('logs:copy', async () => {
+    if (!diagnostics) return false;
+    const text = await diagnostics.exportText();
+    clipboard.writeText(text);
+    diagnostics.log('info', 'logs', 'Logs copied to clipboard.', `${text.length} characters`);
+    return true;
+  });
+
+  ipcMain.handle('logs:reveal', async () => {
+    if (!diagnostics) return { ok: false, detail: 'Log system is not ready.' };
+    await diagnostics.ensureFile();
+    const info = diagnostics.info();
+    if (existsSync(info.file)) {
+      shell.showItemInFolder(info.file);
+      return { ok: true, detail: `Opened ${info.file}` };
+    }
+    const openError = await shell.openPath(info.directory);
+    return openError
+      ? { ok: false, detail: openError }
+      : { ok: true, detail: `Opened ${info.directory}` };
+  });
+
+  ipcMain.handle('logs:info', async () => {
+    return diagnostics?.info() ?? { directory: '', file: '', entryCount: 0 };
+  });
+
+  ipcMain.handle('logs:write', async (_event, input: unknown) => {
+    if (!diagnostics) return;
+    const record = (input ?? {}) as { level?: unknown; category?: unknown; message?: unknown };
+    const level: DiagnosticLevel =
+      record.level === 'debug' ||
+      record.level === 'info' ||
+      record.level === 'warn' ||
+      record.level === 'error'
+        ? record.level
+        : 'info';
+    const category =
+      typeof record.category === 'string' && record.category.trim()
+        ? record.category.trim().slice(0, 60)
+        : 'renderer';
+    const message = typeof record.message === 'string' ? record.message.slice(0, 4000) : '';
+    if (message) diagnostics.log(level, category, message);
+  });
+
+  ipcMain.handle('tests:run', async (_event, input: unknown) => {
+    const record = (input ?? {}) as { testId?: unknown; planner?: unknown };
+    const testId =
+      typeof record.testId === 'string' && isRealTestId(record.testId) ? record.testId : null;
+    if (!testId) {
+      return {
+        testId: 'planner' as const,
+        status: 'failed' as const,
+        message: `Unknown real-world test: ${String(record.testId)}`,
+        durationMs: 0,
+        details: []
+      };
+    }
+    const plannerRecord = (record.planner ?? {}) as { provider?: unknown; profileId?: unknown };
+    const provider = plannerRecord.provider;
+    const planner: RealTestPlannerSelection = {
+      provider:
+        provider === 'gemini' ||
+        provider === 'opencode' ||
+        provider === 'custom' ||
+        provider === 'scripted'
+          ? provider
+          : 'scripted',
+      profileId:
+        typeof plannerRecord.profileId === 'string' && plannerRecord.profileId.trim()
+          ? plannerRecord.profileId.trim()
+          : undefined
+    };
+    if (realTestRunning) {
+      return {
+        testId,
+        status: 'failed' as const,
+        message: 'A real-world test is already running.',
+        durationMs: 0,
+        details: []
+      };
+    }
+    realTestRunning = true;
+    syntheticTargets = [];
+    invalidateObservationCache();
+    try {
+      const context: RealTestContext = {
+        log: (level, category, message, data) => diag(level, category, message, data),
+        ensureCapture: ensureCaptureStarted,
+        observe: () => observeForApp({ profile: 'full' }),
+        plan: (plannerSelection, prompt, observation) =>
+          planForRealTest(plannerSelection, prompt, observation),
+        executeStep: (step) => actionExecutor.execute(step),
+        driverName: async () => (await resolveDriver(currentSettings.driver)).name,
+        showView: async (view) => {
+          await dispatchView(view);
+          await delay(250);
+        },
+        focusApp: async () => {
+          await revealMainWindow();
+          await delay(200);
+        },
+        prepareTestsPage,
+        clearScratch: clearScratchField,
+        readScratch: readScratchField,
+        readClickTarget: readClickTargetState,
+        setSyntheticTargets: (targets) => {
+          syntheticTargets = targets;
+          invalidateObservationCache();
+        },
+        launchDialog,
+        sleep: delay,
+        now: () => Date.now()
+      };
+      return (await runRealTest(testId, planner, context)) as RealTestResult;
+    } finally {
+      realTestRunning = false;
+      syntheticTargets = [];
+      invalidateObservationCache();
+    }
   });
 
   ipcMain.handle('update:status', async () => {
@@ -667,6 +1295,18 @@ function mediaPermissionAllowed(webContents: Electron.WebContents | null): boole
 
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  diagnostics = new DiagnosticLog({ directory: path.join(app.getPath('userData'), 'logs') });
+  diagnostics.subscribe((entry) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('logs:entry', entry);
+    }
+  });
+  diag(
+    'info',
+    'app',
+    `Lumen ${app.getVersion()} starting`,
+    `platform=${process.platform} session=${detectPlatformSession()}`
+  );
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
     const allowedPermission = permission === 'media' || permission === 'display-capture';
     callback(allowedPermission && mediaPermissionAllowed(webContents));
@@ -702,6 +1342,12 @@ void app.whenReady().then(async () => {
   );
   settingsStore = new SettingsStore();
   currentSettings = applyEnvOverrides(await settingsStore.load());
+  if (diagnostics) diagnostics.setSecrets(collectSecrets(currentSettings));
+  diag(
+    'info',
+    'settings',
+    `Settings loaded. Provider: ${currentSettings.provider}; mode: ${currentSettings.mode}; driver: ${currentSettings.driver}.`
+  );
   updateManager = new UpdateManager({
     currentVersion: app.getVersion(),
     userDataDir: app.getPath('userData'),
@@ -746,7 +1392,8 @@ void app.whenReady().then(async () => {
       } catch {
         return [];
       }
-    }
+    },
+    onLog: (level, message) => diag(level, 'capture', message)
   });
   overlay = new OverlayController(preloadPath());
   registerIpc();
@@ -771,6 +1418,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  diag('info', 'app', 'Lumen shutting down.');
+  void diagnostics?.flush();
   if (autoUpdateTimer) {
     clearTimeout(autoUpdateTimer);
     autoUpdateTimer = null;
