@@ -287,6 +287,11 @@ export class LiveCaptureService implements CaptureAccess {
       if (this.latestSnapshot && this.latestSnapshot.timestamp > since) {
         return this.latestSnapshot;
       }
+      // Native Wayland has no X11 desktopCapturer fallback; return the latest
+      // stream frame rather than falling through to an X11-only capture call.
+      if (this.latestSnapshot && detectPlatformSession() === 'wayland') {
+        return this.latestSnapshot;
+      }
     }
     const shot = await desktopCapturerScreenshot();
     const snapshot: SnapshotFrame = {

@@ -631,29 +631,34 @@ export default function App() {
       await wait(120);
       if (stoppedRef.current) return;
       let outcome = await handleStep(step, effectiveMode);
-      let retryIndex = 0;
-      while (
-        !outcome.ok &&
-        !stoppedRef.current &&
-        shouldRetryStep({
-          kind: outcome.kind ?? 'verification',
-          executed: outcome.executed === true,
-          retryIndex,
-          requiresApproval: requiresApproval(step),
-          actionKind: step.kind
-        })
-      ) {
+      const retryCounts: Partial<Record<FailureKind, number>> = {};
+      for (;;) {
+        if (outcome.ok || stoppedRef.current) break;
+        const failureKind = outcome.kind ?? 'verification';
+        const retryIndex = retryCounts[failureKind] ?? 0;
+        if (
+          !shouldRetryStep({
+            kind: failureKind,
+            executed: outcome.executed === true,
+            retryIndex,
+            requiresApproval: requiresApproval(step),
+            actionKind: step.kind
+          })
+        ) {
+          break;
+        }
         if (totalStepsRef.current >= MAX_TOTAL_STEPS) break;
+        retryCounts[failureKind] = retryIndex + 1;
         totalStepsRef.current += 1;
-        retryIndex += 1;
+        const attemptNumber = retryCounts[failureKind] ?? 1;
         addLog(
           'warn',
-          `Retrying "${truncate(step.label, 60)}" (${retryIndex}/${MAX_ACTION_RETRIES}): ${truncate(
+          `Retrying "${truncate(step.label, 60)}" (${attemptNumber}/${MAX_ACTION_RETRIES}): ${truncate(
             outcome.failure ?? 'step failed',
             140
           )}`
         );
-        await wait(300 * retryIndex);
+        await wait(300 * attemptNumber);
         if (stoppedRef.current) return;
         outcome = await handleStep(step, effectiveMode);
       }

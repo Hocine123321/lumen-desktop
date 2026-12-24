@@ -757,12 +757,25 @@ export class ActionExecutor {
     beforeError: string,
     actionFinishedAt: number
   ): Promise<{ verified: boolean; summary: string }> {
-    const timeoutMs = Math.min(5000, Math.max(200, verification.timeoutMs ?? 1500));
+    const captureStateForVerify = this.context.capture().state();
+    const slowWaylandFrames =
+      captureStateForVerify.platform === 'wayland' &&
+      captureStateForVerify.backend === 'display-media';
+    const minimumVerifyTimeout = slowWaylandFrames ? 3500 : 1500;
+    const timeoutMs = Math.min(
+      6000,
+      Math.max(200, verification.timeoutMs ?? 1500, minimumVerifyTimeout)
+    );
     const deadline = Date.now() + timeoutMs;
-    const captureAfterAction = async (): Promise<SnapshotFrame> =>
-      this.context
+    let lastFrameSince = actionFinishedAt;
+    const captureAfterAction = async (): Promise<SnapshotFrame> => {
+      const remaining = Math.max(80, deadline - Date.now());
+      const shot = await this.context
         .capture()
-        .snapshotAfter(actionFinishedAt, Math.min(600, Math.max(80, deadline - Date.now())));
+        .snapshotAfter(lastFrameSince, Math.min(1200, remaining));
+      if (shot.timestamp > lastFrameSince) lastFrameSince = shot.timestamp;
+      return shot;
+    };
 
     if (verification.kind === 'changed') {
       if (beforeError) {
@@ -781,6 +794,7 @@ export class ActionExecutor {
         if (this.cancelRequested) return { verified: false, summary: 'cancelled' };
         try {
           const after = await captureAfterAction();
+          lastError = '';
           lastRatio = this.differenceInRegion(beforeShot, after, display, region);
           if (lastRatio >= threshold) {
             return {
