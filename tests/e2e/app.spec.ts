@@ -312,7 +312,7 @@ test.describe.serial('Lumen session with the scripted fixture', () => {
       await page.getByTestId('request-input').fill('Click OK');
       await page.getByTestId('plan-run').click();
       await expect(page.getByTestId('action-log')).toContainText(
-        'Planning with custom provider (text-only)'
+        'Planning with custom provider…'
       );
       await expect(page.getByTestId('action-log')).toContainText('Plan: Click OK');
       await expect(page.getByTestId('action-log')).toContainText('fixture: would click on "OK"');
