@@ -419,7 +419,7 @@ export class ActionExecutor {
 
     let focusNote = '';
     let focusAttempted = false;
-    if (!fixture && step.kind !== 'highlight') {
+    if (!fixture) {
       if (step.target && !isScratchTarget(step.target)) {
         const preFocus = focusRequestFromSemantic(step.target);
         if (preFocus) {
